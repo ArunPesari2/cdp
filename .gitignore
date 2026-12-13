@@ -22,3 +22,9 @@ target/
 .env
 .idea/
 .vscode/
+
+# dbt (transform/): own virtual environment, run logs and installed packages
+.venv-dbt/
+logs/
+dbt_packages/
+.user.yml

@@ -1,0 +1,5 @@
+# dbt for the BigQuery clean and mart layers. Kept out of requirements-dev.txt: dbt and Apache Beam
+# pin overlapping Google client libraries, so dbt gets its own virtual environment (.venv-dbt).
+#   python -m venv .venv-dbt; .venv-dbt\Scripts\pip install -r transform/requirements.txt
+dbt-core==1.12.8
+dbt-bigquery==1.12.5

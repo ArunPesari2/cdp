@@ -1,0 +1,20 @@
+version: 2
+
+# Landing tables written by the Dataflow care pipeline. Their schemas are owned by
+# contracts/bigquery/ (Terraform creates them from there); dbt only reads them.
+sources:
+  - name: core
+    schema: core
+    tables:
+      - name: interactions
+        description: "One row per accepted care contact, appended by Dataflow. At-least-once: a Pub/Sub redelivery or a replay can append the same event_id again."
+        config:
+          loaded_at_field: processed_ts
+          freshness:
+            warn_after: { count: 24, period: hour }
+
+  - name: ops
+    schema: ops
+    tables:
+      - name: dead_letter
+        description: "Records the care pipeline rejected, with the stage and error code."

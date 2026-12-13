@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: clean_interactions
+    description: "Care contacts, one row per event_id (duplicates from at-least-once delivery removed)."
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests: [not_null]
+      - name: event_ts
+        data_tests: [not_null]
+      - name: channel
+        data_tests:
+          - not_null
+          # Mirrors CARE_CHANNELS in libs/cdp_common/cdp_common/events.py; change both together.
+          - accepted_values:
+              arguments:
+                values: ["call", "chat"]
+      - name: intent
+        data_tests:
+          - not_null
+          # Mirrors CARE_INTENTS in libs/cdp_common/cdp_common/events.py; change both together.
+          - accepted_values:
+              arguments:
+                values: ["network_issue", "billing_question", "upgrade_inquiry", "plan_change", "device_support", "cancel_request"]
+      - name: duration_sec
+        data_tests: [not_null]
+
+  - name: clean_dead_letter
+    description: "Records the care pipeline rejected, without the raw vendor payload."
+    columns:
+      - name: stage
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["adapter", "validate", "resolve_identity"]
+      - name: error_code
+        data_tests: [not_null]

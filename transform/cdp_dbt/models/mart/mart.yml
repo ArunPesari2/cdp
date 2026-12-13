@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: mart_customer_care_summary
+    description: "One row per customer who has contacted care: history and care traits. Read by consumers, so its columns are a contract: dbt fails the build if the SQL drifts from this list."
+    config:
+      contract: { enforced: true }
+    columns:
+      - name: customer_id
+        data_type: string
+        constraints: [{ type: not_null }]
+        data_tests: [unique]
+      - name: total_contacts
+        data_type: int64
+      - name: contacts_last_30d
+        data_type: int64
+      - name: calls
+        data_type: int64
+      - name: chats
+        data_type: int64
+      - name: cancel_requests_last_30d
+        data_type: int64
+      - name: first_contact_ts
+        data_type: timestamp
+      - name: last_contact_ts
+        data_type: timestamp
+      - name: last_channel
+        data_type: string
+      - name: last_intent
+        data_type: string
+      - name: top_intent
+        data_type: string
+      - name: total_duration_sec
+        data_type: int64
+      - name: avg_duration_sec
+        data_type: int64
+      - name: care_risk
+        data_type: string
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["high", "medium", "low"]
+      - name: computed_ts
+        data_type: timestamp
+
+  - name: mart_care_sequence_check
+    description: "Care loss check per business_date: sequence_id range, total, missed and duplicated records. A good day has 0 missed and 0 duplicated."
+    columns:
+      - name: business_date
+        data_tests: [unique, not_null]

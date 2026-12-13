@@ -1,4 +1,4 @@
-"""Fixed demo customers and their care journeys, for testing the profile (and later MCP) on a known person.
+"""Fixed demo customers and their care journeys, for testing the profile on a known person.
 
 The world generator adds these people next to the random ones, and the mock vendor sends their
 contacts with `--scenario demo`. Random contacts never go to a demo customer, so the story stays clean.

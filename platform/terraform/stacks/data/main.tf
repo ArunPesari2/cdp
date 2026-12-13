@@ -78,6 +78,24 @@ resource "google_bigquery_dataset" "ops" {
   delete_contents_on_destroy = true
 }
 
+# clean and mart: Terraform owns the datasets (location, labels, IAM); dbt (transform/cdp_dbt) owns
+# every table inside them. That is why no google_bigquery_table resources point at these two.
+resource "google_bigquery_dataset" "clean" {
+  dataset_id                 = "clean"
+  location                   = var.bq_location
+  description                = "Cleaned landing data: one row per event, PII trimmed (built by dbt)"
+  labels                     = var.labels
+  delete_contents_on_destroy = true
+}
+
+resource "google_bigquery_dataset" "mart" {
+  dataset_id                 = "mart"
+  location                   = var.bq_location
+  description                = "Consumer-facing tables: customer care summary, sequence_id loss check (built by dbt)"
+  labels                     = var.labels
+  delete_contents_on_destroy = true
+}
+
 resource "google_bigquery_table" "interactions" {
   dataset_id          = google_bigquery_dataset.core.dataset_id
   table_id            = "interactions"

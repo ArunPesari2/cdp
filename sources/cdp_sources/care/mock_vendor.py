@@ -11,6 +11,7 @@ Runs as Cloud Run job `cdp-care-vendor`:
   python -m cdp_sources.care.mock_vendor --scenario demo                            # fixed demo stories
 
 Every contact carries Attributes.sequence_id (1, 2, 3, ... from --start-seq); a resend repeats it.
+--skip-pct uses up some numbers without sending them, to test the loss check (mart.care_sequence_check).
 Random contacts never go to the demo customers (cdp_sources.demo_stories), so their stories stay clean.
 """
 
@@ -88,10 +89,12 @@ def ctr(contact_id: str, channel: str, ended_at: datetime, duration: int, phone:
 
 class MockVendor:
     def __init__(self, phones: list[str], seed: int | None, dup_pct: float, unknown_pct: float, invalid_pct: float,
-                 start_seq: int = 1):
+                 start_seq: int = 1, skip_pct: float = 0.0):
         self.rng = random.Random(seed)
         self.phones = phones
         self.dup_pct, self.unknown_pct, self.invalid_pct = dup_pct, unknown_pct, invalid_pct
+        self.skip_pct = skip_pct
+        self.skipped: list[int] = []
         self.last_record = None
         self.next_seq = start_seq
 
@@ -133,6 +136,11 @@ class MockVendor:
     def next_records(self, ended_at: datetime) -> list[dict]:
         """One new contact, plus a resend of the previous one now and then (vendor retry)."""
         record = self.contact_record(ended_at)
+        # Simulated loss: the number is used up but the record is never sent (nor resent later), so
+        # the sequence check must report it as missed. rng is only called when on, so seeds stay stable.
+        if self.skip_pct and self.rng.random() < self.skip_pct:
+            self.skipped.append(int(record["Attributes"]["sequence_id"]))
+            return []
         if self.rng.random() < self.invalid_pct:
             del record["DisconnectTimestamp"]
         records = [record]
@@ -213,6 +221,8 @@ def main() -> None:
     parser.add_argument("--dup-pct", type=float, default=0.04, help="Share of contacts resent (with --bad-records)")
     parser.add_argument("--unknown-pct", type=float, default=0.02, help="Share from an unknown caller (with --bad-records)")
     parser.add_argument("--invalid-pct", type=float, default=0.02, help="Share missing DisconnectTimestamp (with --bad-records)")
+    parser.add_argument("--skip-pct", type=float, default=0.0,
+                        help="Share of sequence_ids used up but never sent, to test the loss check (off by default)")
     args = parser.parse_args()
     if args.count is None:
         args.count = 0 if args.duration else 50
@@ -240,7 +250,8 @@ def main() -> None:
         phones = [p for p in phones if p not in DEMO_PHONES]
         if args.pool:
             phones = phones[:args.pool]
-    vendor = MockVendor(phones, args.seed, args.dup_pct, args.unknown_pct, args.invalid_pct, args.start_seq)
+    vendor = MockVendor(phones, args.seed, args.dup_pct, args.unknown_pct, args.invalid_pct, args.start_seq,
+                        args.skip_pct)
     sink = PubSubSink(settings.project)
     limits = [f"{args.count} contacts" if args.count else "", f"{args.duration:g}s" if args.duration else ""]
     print(f"Sending at {args.rate or 'max'} contacts/s, bad records {'on' if args.bad_records else 'off'}, "
@@ -274,6 +285,9 @@ def main() -> None:
         sink.close()
     print(f"{contacts} contacts, {sink.sent} records sent (including vendor resends) "
           f"in {time.monotonic() - started:.0f}s; sequence_id {args.start_seq}..{vendor.next_seq - 1}")
+    if vendor.skipped:
+        shown = ", ".join(map(str, vendor.skipped[:20])) + (" ..." if len(vendor.skipped) > 20 else "")
+        print(f"Skipped (never sent, expect them as missed): {len(vendor.skipped)}: {shown}")
 
 
 if __name__ == "__main__":

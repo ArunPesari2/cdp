@@ -2,6 +2,9 @@
 .git/
 .gitignore
 .venv/
+.venv-dbt/
+**/logs/
+**/dbt_packages/
 .claude/
 .deploy/
 .idea/

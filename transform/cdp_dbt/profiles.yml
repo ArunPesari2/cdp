@@ -1,0 +1,17 @@
+# Connection settings. Kept in the repo because it holds no secrets: method oauth uses Application
+# Default Credentials (gcloud auth application-default login on a laptop; the attached service
+# account when it later runs on Google Cloud). dbt finds this file through --profiles-dir . or
+# DBT_PROFILES_DIR.
+cdp:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('CDP_PROJECT') }}"
+      dataset: clean # default dataset; every model sets its own through +schema
+      location: US # must match bq_location in platform/terraform/envs/<env>/terraform.tfvars
+      threads: 4
+      job_execution_timeout_seconds: 300
+      # Cost guard: BigQuery refuses (and does not bill) any query that would scan more than 1 GB.
+      maximum_bytes_billed: 1000000000

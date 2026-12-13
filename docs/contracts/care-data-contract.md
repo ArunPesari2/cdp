@@ -62,6 +62,10 @@ Allowed values:
 3. Drop duplicates by `event_id` (24-hour window); Spanner writes are upserts, so replays are safe.
 4. Resolve `identifiers.phone` (then `email`) to `customer_id` via Spanner `IdentityMap`.
 5. Write Spanner `Interaction` and BigQuery `core.interactions`.
+6. Later, in BigQuery (dbt, `transform/cdp_dbt`): `clean.interactions` keeps one row per `event_id`, because
+   `core.interactions` is at-least-once; `mart.customer_care_summary` gives one row per customer with
+   `care_risk`: `high` after a `cancel_request` or 3+ contacts in the last 30 days, `medium` after 2, else `low`.
+   Its columns are a dbt-enforced contract (`models/mart/mart.yml`).
 
 ## Dead-letter codes (`ops.dead_letter`)
 

@@ -26,6 +26,7 @@ and Cloud Build.
 | Care pipeline | Dataflow `care-pipeline` (Flex Template, streaming) | `pipelines/` |
 | Current state | Spanner `cdp-instance/cdp` | `contracts/spanner/migrations/` |
 | History, dead letters | BigQuery `core.interactions`, `ops.dead_letter` | `contracts/bigquery/` |
+| Clean and mart layers | BigQuery `clean.*`, `mart.*` (built by dbt, run by hand) | `transform/cdp_dbt/` |
 | Customer API | Cloud Run service `customer-api` (authenticated) | `serving/customer-api/` |
 
 ## Infrastructure and delivery
@@ -37,7 +38,7 @@ explicit `--project` and service account.
 | Terraform stack | Contents | Applied by | Lifetime |
 | --- | --- | --- | --- |
 | `foundation` | APIs, Artifact Registry, service accounts and roles, budget | Platform admin (manual) | Permanent |
-| `data` | BigQuery datasets/tables, Cloud Storage buckets | `cdp-deployer` (pipeline) | Permanent |
+| `data` | BigQuery datasets/tables (only the datasets for `clean` and `mart`: dbt owns their tables), Cloud Storage buckets | `cdp-deployer` (pipeline) | Permanent |
 | `runtime` | Spanner, Pub/Sub, Cloud Run service and jobs | `cdp-deployer` (pipeline) | Up while in use |
 
 The Dataflow care pipeline is treated as a release, not infrastructure: the deploy pipeline
@@ -340,6 +341,7 @@ gcloud run jobs execute cdp-care-vendor --project=$PROJECT --region=$REGION
 # Or choose rate, run time and faults: 100 contacts/s for 10 minutes, clean records only
 #   --duration 90s|10m|2h   --no-bad-records (no resends, unknown callers or missing fields)
 #   --start-seq N           continue an earlier run's sequence_id numbering
+#   --skip-pct 0.01         use up 1% of sequence_ids without sending them, to test the loss check
 gcloud run jobs execute cdp-care-vendor --project=$PROJECT --region=$REGION `
   "--args=cdp_sources.care.mock_vendor,--rate=100,--duration=10m,--no-bad-records"
 # Send the fixed demo story: Priya Sharma (+12065550101) gets 4 related contacts over the last
@@ -355,6 +357,7 @@ gcloud run jobs executions cancel <EXECUTION_NAME> --project=$PROJECT --region=$
 #   SELECT s FROM UNNEST(GENERATE_ARRAY(1, <last sequence_id>)) s
 #   WHERE s NOT IN (SELECT sequence_id FROM core.interactions WHERE sequence_id IS NOT NULL)
 #     AND s NOT IN (SELECT sequence_id FROM ops.dead_letter WHERE sequence_id IS NOT NULL)
+# After a dbt build, mart.care_sequence_check shows per day the sequence_id range, missed and duplicated records.
 
 # Read a customer through the API (only cdp-smoke may call it; impersonate it for a token)
 $url   = gcloud run services describe customer-api --project=$PROJECT --region=$REGION --format="value(status.url)"
@@ -367,6 +370,37 @@ curl.exe -H "Authorization: Bearer $token" -H "Content-Type: application/json" `
 # Stop hourly billing
 gcloud builds submit --project=$PROJECT --region=$REGION --config=cicd/teardown.yaml `
   --service-account="$SA/cdp-deployer@$PROJECT.iam.gserviceaccount.com"
+```
+
+## BigQuery layers (dbt)
+
+BigQuery has three layers. Dataflow writes the landing tables; dbt builds the other two from them.
+
+| Layer | Dataset | Built by | Tables |
+| --- | --- | --- | --- |
+| Landing | `core`, `ops` | Dataflow (schemas in `contracts/bigquery/`) | `interactions` (at-least-once: may repeat an `event_id`), `dead_letter` |
+| Clean | `clean` | dbt | `interactions` (one row per `event_id`, incremental merge), `dead_letter` (without the raw payload) |
+| Mart | `mart` | dbt | `customer_care_summary` (care history and `care_risk` per customer, enforced contract), `care_sequence_check` (per day: `sequence_id` range, missed and duplicated records) |
+
+Terraform (`data` stack) creates the `clean` and `mart` datasets; dbt creates and owns the tables in
+them. dbt runs by hand for now; a daily Composer schedule is planned. It needs only BigQuery, so it
+also works after a teardown that kept the history (`_WIPE_BIGQUERY=false`). Every query is capped
+at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`).
+
+```powershell
+# Once per machine: dbt's own virtual environment (kept apart from .venv: dbt and Beam pin
+# overlapping Google libraries), and Application Default Credentials for dbt to use
+python -m venv .venv-dbt; .venv-dbt\Scripts\pip install -r transform/requirements.txt
+gcloud auth application-default login
+
+# The datasets must exist: a deploy creates them, or apply the data stack by hand (Terraform commands)
+cd transform/cdp_dbt
+$env:CDP_PROJECT = "learning-dev-2026-07"
+..\..\.venv-dbt\Scripts\dbt debug --profiles-dir .                    # check the connection
+..\..\.venv-dbt\Scripts\dbt build --profiles-dir .                    # every model, then its tests, in order
+..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --full-refresh     # after a teardown wiped BigQuery
+..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --select clean_interactions+   # one model and all downstream
+..\..\.venv-dbt\Scripts\dbt source freshness --profiles-dir .         # warns if core.interactions is > 24 h old
 ```
 
 ## Cost

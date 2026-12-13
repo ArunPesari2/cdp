@@ -226,6 +226,10 @@ Key design rules:
 | `core.interactions` | DATE(event_ts) | customer_id, channel | Resolved and deduplicated |
 | `core.customer_history` | DATE(valid_from) | customer_id | SCD Type 2: valid_from, valid_to, is_current |
 | `core.identity_history` | DATE(changed_at) | customer_id | Every link, merge and split, for audit |
+| `clean.interactions` | DATE(event_ts) | customer_id, channel | dbt: one row per event_id (removes at-least-once duplicates) |
+| `clean.dead_letter` | DATE(failed_ts) | source, error_code | dbt: rejects without the raw payload (PII) |
+| `mart.customer_care_summary` | none | customer_id | dbt: care history and `care_risk` per customer; enforced column contract |
+| `mart.care_sequence_check` | none | none | dbt: loss check per day: `sequence_id` range, missed and duplicated records |
 | `mart.customer_traits` | DATE(computed_at) | customer_id | Source for reverse ETL to Spanner |
 | `ops.dead_letter` | DATE(received_ts) | source, error_code | Rejected events with reason |
 
@@ -256,7 +260,7 @@ Five flows cover every path through the platform. All streaming writes are idemp
 
 **Flow D: Traits and scores (reverse ETL)**
 
-1. Scheduled BigQuery SQL (hourly) computes traits such as churn_risk, upgrade_eligible and segment into `mart.customer_traits`.
+1. dbt (`transform/cdp_dbt`) builds the BigQuery `clean` and `mart` layers from the landing tables, run daily by a Composer DAG (planned; run by hand today). It computes traits such as churn_risk, upgrade_eligible and segment into `mart.customer_traits`.
 2. A Dataflow job reads only changed rows and upserts them into Spanner `Trait`.
 3. The new values appear in GraphQL and MCP responses on the next read.
 
@@ -335,7 +339,7 @@ Customer registration is not a CDP API. It belongs to the CRM, which returns `20
 | MCP server | Python, official MCP SDK |
 | Dataflow pipelines | Python, Apache Beam |
 | Generator, mock sources, mock CRM | Python (Faker, FastAPI) |
-| Traits, SCD Type 2 | BigQuery SQL |
+| Clean and mart layers, traits, SCD Type 2 | dbt on BigQuery (SQL) |
 
 Spring Boot services on Cloud Run run with minimum instances ≥ 1, virtual threads enabled and a pre-warmed Spanner session pool, so cold starts never reach the p99.
 
@@ -467,6 +471,7 @@ Ten decisions shape this design; each gets a full ADR (context, options, decisio
 | 010 | 90-day interaction TTL in Spanner; full history in BigQuery | Full history in Spanner | Keeps Spanner small and fast; history is cheaper in BigQuery |
 | 011 | Java 21 + Spring Boot for all APIs; Python for pipelines, MCP server and mocks | Python (FastAPI) for everything | Mature Spanner Java client, Spring for GraphQL with DataLoader, virtual threads for stable p99; Python fits the data tier |
 | 012 | Care contact data arrives by stream in vendor format, mapped by an adapter in the pipeline, with nightly API reconciliation | Webhook into the Ingestion API | Contact-centre platforms can stream; a stream loses nothing while the CDP is down; the adapter keeps vendor schemas out of the core pipeline |
+| 013 | dbt builds the BigQuery clean and mart layers; Terraform owns only their datasets | Scheduled queries, or Dataflow writing marts | SQL models with tests and enforced contracts, versioned with the code, with lineage between layers |
 
 ## 16. Risks, open questions and roadmap
 

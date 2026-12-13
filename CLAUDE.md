@@ -6,12 +6,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A reference Customer 360 / CDP on Google Cloud with synthetic telco data. Sources stream
 interactions in, Dataflow resolves them to one customer, Spanner holds current state, BigQuery
-holds history, and a GraphQL API (later an MCP server) serves the profile. Only slice 1 (care) is
+holds history, and a GraphQL API serves the profile. Only slice 1 (care) is
 built; web/app, network, store, billing, CRM CDC, identity resolution and MCP are planned.
 See [README.md](README.md), [docs/architecture/CDP-High-Level-Architecture.md](docs/architecture/CDP-High-Level-Architecture.md)
 and [docs/contracts/care-data-contract.md](docs/contracts/care-data-contract.md).
 
-Language split: Java 21 + Spring Boot 3.5 for APIs; Python 3.11 for pipelines, mock sources and (future) MCP.
+Language split: Java 21 + Spring Boot 3.5 for APIs; Python 3.11 for pipelines and mock sources; dbt (SQL) for
+the BigQuery clean and mart layers.
 
 ## Commands
 
@@ -28,6 +29,16 @@ python -m venv .venv; .venv\Scripts\pip install -r requirements-dev.txt
 # Java tests (root pom.xml is the parent; modules: serving/customer-api)
 mvn -q test
 mvn -q -pl serving/customer-api test -Dtest=CustomerControllerTest
+
+# dbt has its own venv (dbt and Beam pin overlapping Google libraries). Setup from the repo root:
+python -m venv .venv-dbt; .venv-dbt\Scripts\pip install -r transform/requirements.txt
+gcloud auth application-default login   # dbt authenticates with ADC
+
+# dbt commands run from transform/cdp_dbt; CDP_PROJECT picks the project (profiles.yml)
+$env:CDP_PROJECT = "dummy"; ..\..\.venv-dbt\Scripts\dbt parse --profiles-dir .   # offline check, no BigQuery
+$env:CDP_PROJECT = "<project>"
+..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --select clean_interactions+  # one model and downstream
+..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --full-refresh                # after a teardown wiped BigQuery
 ```
 
 Deploy and teardown are Cloud Build pipelines started by hand from the repo root, always with an
@@ -36,7 +47,7 @@ in the README "Day to day" section. `deploy.yaml` runs the Python and Java tests
 test blocks the deploy. There is no local runtime (no Spanner emulator or compose setup): beyond the
 unit tests, the only end-to-end check is a deploy plus its smoke test. Teardown (`cicd/teardown.yaml`) cancels any running mock-vendor
 execution (`cicd/stop_care_vendor.sh`), cancels or drains the Dataflow job (`cicd/stop_care_job.sh`,
-mode from `CARE_ON_STOP` in `care-pipeline.env`), drops the BigQuery tables unless
+mode from `CARE_ON_STOP` in `care-pipeline.env`), drops the BigQuery tables (landing and dbt) unless
 `_WIPE_BIGQUERY=false` (`cicd/wipe_bigquery.sh`; the next deploy's `deploy-data` recreates them),
 then destroys the `runtime` stack to stop hourly billing. No linter or formatter is configured.
 
@@ -55,6 +66,7 @@ already pushed `_TAG`. In PowerShell, quote every whole `"-flag=value"` argument
 - `pipelines/cdp_beam` — reusable Beam library: `adapters/` (vendor format → canonical event), `transforms/` (parse/validate, dedupe, resolve identity, to rows), `io/` (Spanner/BigQuery sinks), `dead_letter.py`.
 - `pipelines/cdp_pipelines/<slice>/main.py` — one Dataflow job per slice, composed from `cdp_beam`. `build()` is kept separate from `run()` so tests can run the graph on the DirectRunner with a fake identity lookup.
 - `serving/customer-api` — Spring Boot GraphQL (`schema.graphqls`) reading Spanner through a `CustomerRepository` interface; tests use `@GraphQlTest` with a mocked repository.
+- `transform/cdp_dbt` — dbt project for BigQuery: `clean` (one row per `event_id` from at-least-once `core.interactions`, incremental merge limited to the last `late_arrival_days` of event time so it prunes `core` partitions; `dead_letter` without `raw_payload`) and `mart` (`customer_care_summary` with an enforced contract; `care_sequence_check` with per-day missed and duplicated `sequence_id`s). `macros/generate_schema_name.sql` makes `+schema` the literal dataset name. `profiles.yml` is in the repo (oauth/ADC, project from `CDP_PROJECT`, 1 GB `maximum_bytes_billed`). Run by hand for now; a daily Cloud Composer schedule is planned. Not built or run by `deploy.yaml`.
 - `learning/` — the user's study notes (Terraform, GCP concepts), not code; nothing builds from it.
 - `contracts/` — the single source of truth for schemas: vendor samples, canonical Avro events, BigQuery table JSON, Spanner migrations. Terraform reads these directly (`data` stack loads `contracts/bigquery`, `runtime` stack applies `contracts/spanner/migrations/*.sql` in order), and tests read the vendor sample via `REPO_ROOT`.
 
@@ -64,6 +76,8 @@ already pushed `_TAG`. In PowerShell, quote every whole `"-flag=value"` argument
 - Spanner migrations are append-only: add `000N_*.sql`, never edit an applied one.
 - `libs/cdp_common/cdp_common/events.py` mirrors `contracts/events/*.avsc` (enums and required fields only); change both together, and update the data contract doc. A new event field also touches the adapter, `to_rows.py`, and the BigQuery JSON in `contracts/bigquery/` (plus `dead_letter.py` and `ops/dead_letter.json` if rejects should carry it).
 - `sequence_id` (set by the mock vendor, optional on the event) is the loss check: every number must land exactly once in `core.interactions` or `ops.dead_letter`, including adapter rejects. `test_every_sequence_id_lands_once_in_events_or_dead_letters` guards this.
+- Demo customers (`sources/cdp_sources/demo_stories.py`) are fixed people with scripted care journeys: the world generator adds them, the mock vendor sends their contacts only with `--scenario demo`, random contacts and the smoke test (which skips `example.com` customers) never touch them. Story contacts are dated `days_ago` so they stay inside Spanner's 90-day row deletion policy on `Interaction`, and their intents must be in `CARE_INTENTS` or the pipeline rejects them. `pipelines/tests/test_demo_story.py` guards this.
+- BigQuery ownership: Terraform `data` stack creates every dataset; tables in `core`/`ops` come from `contracts/bigquery/`, tables in `clean`/`mart` belong to dbt only (no `google_bigquery_table` for them). `wipe_bigquery.sh` drops the dbt tables by reading `INFORMATION_SCHEMA`, so after a wipe run `dbt build --full-refresh`. The dbt `accepted_values` tests for channel and intent mirror `CARE_CHANNELS`/`CARE_INTENTS`; change them together.
 - Spanner writes are upserts so at-least-once delivery and replays are safe; timestamps without an explicit offset are rejected, never guessed.
 
 **Infra and delivery**
