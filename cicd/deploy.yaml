@@ -1,4 +1,5 @@
-# CD: test -> build -> deploy data + runtime stacks -> start/update the care pipeline -> smoke test.
+# CD: test -> build -> deploy data + runtime stacks -> start/update the care pipeline -> smoke test
+# -> upload the dbt DAG to Composer (its first run starts on its own).
 # Runs as cdp-deployer.
 # Started by hand from the repository root (uploads the local folder as the source):
 #   $PROJECT = "learning-dev-2026-07"; $TAG = "v" + (Get-Date -Format "yyyyMMdd-HHmmss")
@@ -86,6 +87,12 @@ steps:
     args: ["build", "-f", "pipelines/Dockerfile", "-t", "${_REGISTRY}/care-pipeline:${_TAG}", "."]
     waitFor: ["test-python"]
 
+  # dbt image for Composer's pods; the Dockerfile runs dbt parse, so a broken model fails here.
+  - id: build-dbt
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-f", "transform/Dockerfile", "-t", "${_REGISTRY}/dbt:${_TAG}", "."]
+    waitFor: ["check-inputs"]
+
   - id: push-images
     name: gcr.io/cloud-builders/docker
     entrypoint: bash
@@ -93,10 +100,10 @@ steps:
       - -c
       - |
         set -e
-        for image in customer-api sources care-pipeline; do
+        for image in customer-api sources care-pipeline dbt; do
           docker push "${_REGISTRY}/$$image:${_TAG}"
         done
-    waitFor: ["build-customer-api", "build-sources", "build-care-pipeline"]
+    waitFor: ["build-customer-api", "build-sources", "build-care-pipeline", "build-dbt"]
 
   # -- Deploy (Terraform) --
   - id: deploy-data
@@ -152,4 +159,12 @@ steps:
     args: ["cicd/smoke_test.sh"]
     waitFor: ["deploy-care-job"]
 
-timeout: 3600s
+  # -- Schedule dbt: after the smoke test, so landing already holds data for the first run --
+  - id: upload-dag
+    name: ${_GCLOUD_IMAGE}
+    entrypoint: bash
+    args: ["cicd/upload_dag.sh", "${_REGISTRY}/dbt:${_TAG}"]
+    waitFor: ["smoke-test"]
+
+# Creating the Composer environment adds ~25 minutes to the first deploy after a teardown.
+timeout: 5400s

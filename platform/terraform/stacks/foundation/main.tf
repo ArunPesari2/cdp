@@ -24,6 +24,7 @@ locals {
     "billingbudgets.googleapis.com",
     "cloudbuild.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "composer.googleapis.com",
     "compute.googleapis.com",
     "dataflow.googleapis.com",
     "iam.googleapis.com",
@@ -42,12 +43,14 @@ locals {
     sources      = { id = "cdp-sources", name = "CDP mock source systems (Cloud Run jobs)" }
     deployer     = { id = "cdp-deployer", name = "CDP CD: builds and deploys data + runtime stacks" }
     smoke        = { id = "cdp-smoke", name = "CDP smoke test: may only call the Customer API" }
+    composer     = { id = "cdp-composer", name = "CDP Composer environment and its dbt pods" }
   }
-  runtime_identities = ["dataflow", "customer_api", "sources"]
+  runtime_identities = ["dataflow", "customer_api", "sources", "composer"]
 
   # Deployer manages the data and runtime stacks only; foundation stays with admins.
   deployer_roles = [
     "roles/bigquery.admin",
+    "roles/composer.admin",
     "roles/dataflow.admin",
     "roles/logging.logWriter",
     "roles/pubsub.admin",
@@ -147,6 +150,33 @@ resource "google_project_iam_member" "client_metrics" {
   project  = var.project_id
   role     = "roles/monitoring.metricWriter"
   member   = "serviceAccount:${google_service_account.sa[each.value].email}"
+}
+
+# Composer: the environment and the dbt pods it starts (KubernetesPodOperator) run as cdp-composer.
+# composer.worker runs the environment; jobUser lets dbt run BigQuery queries (dataset access is
+# granted per dataset in the data stack); the repo reader lets the pods pull the dbt image.
+resource "google_project_iam_member" "composer" {
+  for_each = toset(["roles/composer.worker", "roles/bigquery.jobUser"])
+  project  = var.project_id
+  role     = each.value
+  member   = "serviceAccount:${google_service_account.sa["composer"].email}"
+}
+
+resource "google_artifact_registry_repository_iam_member" "composer_reader" {
+  location   = google_artifact_registry_repository.cdp.location
+  repository = google_artifact_registry_repository.cdp.name
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.sa["composer"].email}"
+}
+
+# Google's own Composer service agent manages the environment on our behalf; with a user-managed
+# environment account it needs this extension role on that account, or creation fails.
+# The agent appears when the Composer API is enabled.
+resource "google_service_account_iam_member" "composer_agent" {
+  service_account_id = google_service_account.sa["composer"].name
+  role               = "roles/composer.ServiceAgentV2Ext"
+  member             = "serviceAccount:service-${data.google_project.this.number}@cloudcomposer-accounts.iam.gserviceaccount.com"
+  depends_on         = [google_project_service.services]
 }
 
 # ── Budget alert ──────────────────────────────────────────────────────────────

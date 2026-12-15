@@ -19,6 +19,7 @@ locals {
   sa = {
     dataflow = "cdp-dataflow@${var.project_id}.iam.gserviceaccount.com"
     sources  = "cdp-sources@${var.project_id}.iam.gserviceaccount.com"
+    composer = "cdp-composer@${var.project_id}.iam.gserviceaccount.com"
   }
 }
 
@@ -127,4 +128,20 @@ resource "google_bigquery_dataset_iam_member" "dataflow_writes" {
   dataset_id = each.value
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${local.sa.dataflow}"
+}
+
+# dbt runs as cdp-composer (Composer's KubernetesPodOperator pods): it reads landing, and creates and
+# replaces the tables in clean and mart. Running queries needs bigquery.jobUser (foundation stack).
+resource "google_bigquery_dataset_iam_member" "dbt_reads" {
+  for_each   = { core = google_bigquery_dataset.core.dataset_id, ops = google_bigquery_dataset.ops.dataset_id }
+  dataset_id = each.value
+  role       = "roles/bigquery.dataViewer"
+  member     = "serviceAccount:${local.sa.composer}"
+}
+
+resource "google_bigquery_dataset_iam_member" "dbt_writes" {
+  for_each   = { clean = google_bigquery_dataset.clean.dataset_id, mart = google_bigquery_dataset.mart.dataset_id }
+  dataset_id = each.value
+  role       = "roles/bigquery.dataEditor"
+  member     = "serviceAccount:${local.sa.composer}"
 }

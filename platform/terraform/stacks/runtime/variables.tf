@@ -23,6 +23,12 @@ variable "api_min_instances" {
   default     = 0
 }
 
+variable "composer_image_version" {
+  description = "Composer 3 + Airflow 2 image; list current ones with the Composer API imageVersions call"
+  type        = string
+  default     = "composer-3-airflow-2.11.1-build.29"
+}
+
 # Set per deploy by the pipeline (cicd/deploy.yaml).
 
 variable "customer_api_image" {

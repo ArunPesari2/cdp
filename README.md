@@ -7,6 +7,8 @@ and Cloud Build.
 
 - Architecture: [docs/architecture/CDP-High-Level-Architecture.md](docs/architecture/CDP-High-Level-Architecture.md)
 - Care data contract: [docs/contracts/care-data-contract.md](docs/contracts/care-data-contract.md)
+- Deploy from an empty project, step by step: [docs/deploy-from-scratch.md](docs/deploy-from-scratch.md)
+- Review guide, the whole system top to bottom: [learning/cdp-review-guide.md](learning/cdp-review-guide.md)
 
 ## Status
 
@@ -26,7 +28,8 @@ and Cloud Build.
 | Care pipeline | Dataflow `care-pipeline` (Flex Template, streaming) | `pipelines/` |
 | Current state | Spanner `cdp-instance/cdp` | `contracts/spanner/migrations/` |
 | History, dead letters | BigQuery `core.interactions`, `ops.dead_letter` | `contracts/bigquery/` |
-| Clean and mart layers | BigQuery `clean.*`, `mart.*` (built by dbt, run by hand) | `transform/cdp_dbt/` |
+| Clean and mart layers | BigQuery `clean.*`, `mart.*` (built by dbt) | `transform/cdp_dbt/` |
+| dbt schedule | Cloud Composer `cdp-composer`, DAG `care_dbt_daily` (dbt image in KubernetesPodOperator pods) | `transform/dags/`, `transform/Dockerfile` |
 | Customer API | Cloud Run service `customer-api` (authenticated) | `serving/customer-api/` |
 
 ## Infrastructure and delivery
@@ -39,7 +42,7 @@ explicit `--project` and service account.
 | --- | --- | --- | --- |
 | `foundation` | APIs, Artifact Registry, service accounts and roles, budget | Platform admin (manual) | Permanent |
 | `data` | BigQuery datasets/tables (only the datasets for `clean` and `mart`: dbt owns their tables), Cloud Storage buckets | `cdp-deployer` (pipeline) | Permanent |
-| `runtime` | Spanner, Pub/Sub, Cloud Run service and jobs | `cdp-deployer` (pipeline) | Up while in use |
+| `runtime` | Spanner, Pub/Sub, Cloud Run service and jobs, Composer | `cdp-deployer` (pipeline) | Up while in use |
 
 The Dataflow care pipeline is treated as a release, not infrastructure: the deploy pipeline
 starts it from the release's Flex Template, or updates the running job in place
@@ -48,8 +51,8 @@ starts it from the release's Flex Template, or updates the running job in place
 
 | Pipeline | Runs as | Steps |
 | --- | --- | --- |
-| [cicd/deploy.yaml](cicd/deploy.yaml) | `cdp-deployer` | Tests → build + push images (tag `_TAG`) → Flex Template → apply `data` → apply `runtime` → start/update the care pipeline → end-to-end smoke test |
-| [cicd/teardown.yaml](cicd/teardown.yaml) | `cdp-deployer` | Stop the care pipeline → destroy `runtime` (stops hourly billing) |
+| [cicd/deploy.yaml](cicd/deploy.yaml) | `cdp-deployer` | Tests → build + push images (tag `_TAG`) → Flex Template → apply `data` → apply `runtime` → start/update the care pipeline → end-to-end smoke test → upload the dbt DAG (its first run starts by itself) |
+| [cicd/teardown.yaml](cicd/teardown.yaml) | `cdp-deployer` | Stop the care pipeline → wipe BigQuery unless `_WIPE_BIGQUERY=false` → destroy `runtime` (stops hourly billing) |
 
 The smoke test seeds customers, has the mock vendor send one contact for a known customer,
 and passes only when that contact is readable through the Customer API.
@@ -383,8 +386,9 @@ BigQuery has three layers. Dataflow writes the landing tables; dbt builds the ot
 | Mart | `mart` | dbt | `customer_care_summary` (care history and `care_risk` per customer, enforced contract), `care_sequence_check` (per day: `sequence_id` range, missed and duplicated records) |
 
 Terraform (`data` stack) creates the `clean` and `mart` datasets; dbt creates and owns the tables in
-them. dbt runs by hand for now; a daily Composer schedule is planned. It needs only BigQuery, so it
-also works after a teardown that kept the history (`_WIPE_BIGQUERY=false`). Every query is capped
+them. While deployed, Composer runs dbt daily at 02:00 IST (and once right after each deploy); you
+can also run it by hand from a laptop. It needs only BigQuery, so it also works after a teardown that
+kept the history (`_WIPE_BIGQUERY=false`). Every query is capped
 at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`).
 
 ```powershell
@@ -406,8 +410,8 @@ $env:CDP_PROJECT = "learning-dev-2026-07"
 ## Cost
 
 Approximate, us-central1, smallest settings: Spanner 100 processing units and one Dataflow
-worker dominate, roughly ₹25–35 per hour while the runtime stack is up, about ₹0 after
-teardown. A ₹2,000/month budget alert (50/80/100%) is part of the foundation stack.
+worker cost roughly ₹25–35 per hour and the Composer environment ₹40–60 per hour while the runtime
+stack is up; about ₹0 after teardown. Composer also adds ~25 minutes to a deploy. A ₹2,000/month budget alert (50/80/100%) is part of the foundation stack.
 
 ## Tests
 

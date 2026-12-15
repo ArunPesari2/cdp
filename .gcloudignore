@@ -5,6 +5,7 @@
 .venv-dbt/
 **/logs/
 **/dbt_packages/
+**/.user.yml
 .claude/
 .deploy/
 .idea/

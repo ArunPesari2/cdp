@@ -1,6 +1,6 @@
 # Runtime: billed by the hour. Applied by the deploy pipeline (cicd/deploy.yaml),
 # destroyed by the teardown pipeline (cicd/teardown.yaml).
-# Spanner, Pub/Sub, Customer API (Cloud Run), mock sources (Cloud Run jobs).
+# Spanner, Pub/Sub, Customer API (Cloud Run), mock sources (Cloud Run jobs), Composer (dbt schedule).
 # The Dataflow care pipeline is a release, not infrastructure: the deploy pipeline starts or
 # updates it (cicd/deploy_care_job.sh) and the teardown pipeline stops it (cicd/stop_care_job.sh).
 
@@ -31,6 +31,7 @@ locals {
     dataflow     = "cdp-dataflow@${var.project_id}.iam.gserviceaccount.com"
     customer_api = "cdp-customer-api@${var.project_id}.iam.gserviceaccount.com"
     sources      = "cdp-sources@${var.project_id}.iam.gserviceaccount.com"
+    composer     = "cdp-composer@${var.project_id}.iam.gserviceaccount.com"
   }
   common_env = {
     GCP_PROJECT      = var.project_id
@@ -188,4 +189,27 @@ resource "google_cloud_run_v2_job" "sources" {
     }
   }
   depends_on = [google_spanner_database_iam_member.access]
+}
+
+# ── Cloud Composer (Airflow): runs dbt on a schedule ──────────────────────────
+
+# Composer 3, smallest size, Google-managed network (no VPC to set up). Creation takes ~25 minutes
+# and it bills by the hour while it exists (~₹40-60/hour), so it lives here and teardown destroys it.
+# The DAG (transform/dags/) is not part of the environment: cicd/deploy.yaml uploads it to the
+# environment's bucket after the smoke test, and Airflow picks it up from there.
+# Deleting the environment keeps its bucket (Composer's own behaviour); see the teardown notes.
+resource "google_composer_environment" "cdp" {
+  name   = "cdp-composer"
+  region = var.region
+  labels = var.labels
+
+  config {
+    environment_size = "ENVIRONMENT_SIZE_SMALL"
+    software_config {
+      image_version = var.composer_image_version
+    }
+    node_config {
+      service_account = local.sa.composer
+    }
+  }
 }

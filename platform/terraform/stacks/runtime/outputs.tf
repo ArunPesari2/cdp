@@ -14,3 +14,8 @@ output "spanner_database" {
 output "care_subscription" {
   value = google_pubsub_subscription.care_pipeline.name
 }
+
+# Read by cicd/deploy.yaml (upload-dag) to copy the DAG in: gs://<composer bucket>/dags
+output "composer_dag_prefix" {
+  value = google_composer_environment.cdp.config[0].dag_gcs_prefix
+}
