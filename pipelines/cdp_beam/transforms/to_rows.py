@@ -44,5 +44,7 @@ def interaction_bigquery_row(event: dict) -> dict:
         "duration_sec": p.get("duration_sec"),
         "queue": p.get("queue"),
         "summary": p.get("summary"),
-        "processed_ts": datetime.now(timezone.utc).isoformat(),
+        # Stamped as the row is handed to BigQuery: raw.interactions is partitioned on it, so a late
+        # event lands in the partition of the day it arrived, which dbt loads the next day.
+        "ingested_timestamp": datetime.now(timezone.utc).isoformat(),
     }

@@ -1,6 +1,6 @@
 {
   "name": "CDP care pipeline",
-  "description": "Vendor contact records from Pub/Sub -> Spanner Interaction + BigQuery core.interactions",
+  "description": "Vendor contact records from Pub/Sub -> Spanner Interaction + BigQuery raw.interactions",
   "parameters": [
     {
       "name": "subscription",

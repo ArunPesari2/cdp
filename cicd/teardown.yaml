@@ -1,7 +1,7 @@
 # Stop the care pipeline (Dataflow), then destroy the hourly-billed runtime stack (Spanner, Pub/Sub,
 # Cloud Run, Composer). Runs as cdp-deployer. Destroying Composer takes ~10-15 minutes and leaves its
 # Cloud Storage bucket behind (Composer's own behaviour; a few KB of DAGs and logs).
-# BigQuery history is deleted (core, ops and the dbt tables in clean and mart are dropped) unless
+# BigQuery history is deleted (raw, ops and the dbt tables in clean and mart are dropped) unless
 # _WIPE_BIGQUERY=false; buckets, images and identities are kept. Run cicd/deploy.yaml to bring it back.
 # Started by hand from the repository root:
 #   $PROJECT = "learning-dev-2026-07"

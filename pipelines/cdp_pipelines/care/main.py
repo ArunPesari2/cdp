@@ -1,4 +1,4 @@
-"""Care pipeline: vendor contact records -> Spanner Interaction + BigQuery core.interactions.
+"""Care pipeline: vendor contact records -> Spanner Interaction + BigQuery raw.interactions.
 
 Runs on Dataflow as a Flex Template (pipelines/Dockerfile); launched by the deploy pipeline
 (cicd/deploy_care_job.sh), which passes the subscription and Spanner names as template parameters.
@@ -68,7 +68,7 @@ def run(argv=None) -> None:
              "Interaction", INTERACTION_SPANNER_COLUMNS, commit_ts_columns=("processed_at",))))
         (events
          | "ToBigQueryRow" >> beam.Map(interaction_bigquery_row)
-         | "WriteInteractions" >> WriteBigQuery(project, "core.interactions"))
+         | "WriteInteractions" >> WriteBigQuery(project, "raw.interactions"))
         dead_letters | "WriteDeadLetters" >> WriteBigQuery(project, "ops.dead_letter")
 
 

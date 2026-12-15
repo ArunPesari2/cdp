@@ -48,7 +48,7 @@ Schema: [contracts/events/care/contact_ended.v1.avsc](../../contracts/events/car
 | `DisconnectTimestamp − InitiationTimestamp` | `payload.duration_sec` | Seconds, rounded to the nearest second |
 | `Queue.Name` | `payload.queue` | As is, optional |
 | `Attributes.summary` | `payload.summary` | As is |
-| `Attributes.sequence_id` | `sequence_id` | Whole number; null if absent; not digits → `INVALID_TYPE`. Also written to `core.interactions` and `ops.dead_letter`, so each number appears once in one of them |
+| `Attributes.sequence_id` | `sequence_id` | Whole number; null if absent; not digits → `INVALID_TYPE`. Also written to `raw.interactions` and `ops.dead_letter`, so each number appears once in one of them |
 
 Allowed values:
 
@@ -61,9 +61,9 @@ Allowed values:
 2. Validate against this contract.
 3. Drop duplicates by `event_id` (24-hour window); Spanner writes are upserts, so replays are safe.
 4. Resolve `identifiers.phone` (then `email`) to `customer_id` via Spanner `IdentityMap`.
-5. Write Spanner `Interaction` and BigQuery `core.interactions`.
+5. Write Spanner `Interaction` and BigQuery `raw.interactions`.
 6. Later, in BigQuery (dbt, `transform/cdp_dbt`): `clean.interactions` keeps one row per `event_id`, because
-   `core.interactions` is at-least-once; `mart.customer_care_summary` gives one row per customer with
+   `raw.interactions` is at-least-once; `mart.customer_care_summary` gives one row per customer with
    `care_risk`: `high` after a `cancel_request` or 3+ contacts in the last 30 days, `medium` after 2, else `low`.
    Its columns are a dbt-enforced contract (`models/mart/mart.yml`).
 

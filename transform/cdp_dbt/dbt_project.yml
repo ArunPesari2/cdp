@@ -1,5 +1,5 @@
 # dbt project for the BigQuery layers after landing:
-#   core / ops (landing, written by Dataflow) -> clean (deduplicated, typed, PII trimmed) -> mart (read by consumers)
+#   raw / ops (landing, written by Dataflow) -> clean (deduplicated, typed, PII trimmed) -> mart (read by consumers)
 # Terraform (data stack) owns the datasets and their IAM; dbt owns every table inside clean and mart.
 # Run from this folder with the profile next to it (see the README "BigQuery layers (dbt)" section).
 name: cdp_dbt
@@ -13,13 +13,14 @@ test-paths: ["tests"]
 clean-targets: ["target", "logs"]
 
 vars:
-  # How many days back from today (in event time) each incremental run of clean.interactions reads.
-  # Larger = safer but scans more days of core.interactions per run. The demo story sends contacts
-  # dated up to 21 days back: after sending it, run dbt build --full-refresh so all of them reach clean.
-  late_arrival_days: 3
+  # How many recent business dates mart_care_sequence_check recomputes (insert_overwrite).
+  # Default only: the Airflow DAG passes its lookback_days param with --vars (also default 3).
+  lookback_days: 3
 
 models:
   cdp_dbt:
+    # Tag = the group a DAG selects (dbt build --select tag:care). A new slice gets its own tag and DAG.
+    +tags: ["care"]
     # +schema is the BigQuery dataset. macros/generate_schema_name.sql makes dbt use it as given,
     # instead of dbt's default "<target dataset>_<schema>".
     clean:

@@ -103,7 +103,7 @@ destroy. Quote every `"-flag=value"` argument: PowerShell splits unquoted ones a
 | `cdp-sources` | Cloud Run jobs (seed, mock vendor) | publish to the vendor topic; Spanner database user |
 | `cdp-customer-api` | Customer API | Spanner database reader |
 | `cdp-smoke` | Smoke test caller | may only invoke the Customer API |
-| `cdp-composer` | Composer and its dbt pods | `composer.worker`, BigQuery `jobUser`, read `core`/`ops`, write `clean`/`mart`, pull images |
+| `cdp-composer` | Composer and its dbt pods | `composer.worker`, BigQuery `jobUser`, read `raw`/`ops`, write `clean`/`mart`, pull images |
 
 ## 5. Deploy
 
@@ -127,7 +127,7 @@ runs [cicd/deploy.yaml](../cicd/deploy.yaml) as `cdp-deployer`:
 | 7 | `runtime-outputs` | Saves resource names to `.deploy/runtime/*` for later steps |
 | 8 | `deploy-care-job` | Starts the Dataflow streaming job, or updates the running one |
 | 9 | `smoke-test` | Seeds 10,000 customers, sends 1 contact, reads it back through the API |
-| 10 | `upload-dag` | Uploads `care_dbt_daily` with this `_TAG`'s dbt image; its first run starts by itself |
+| 10 | `upload-dag` | Uploads `dbt_care_daily` with this `_TAG`'s dbt image; its first run starts by itself |
 
 Watch it: the build URL is printed at the start, or
 `gcloud builds list --region=$REGION --limit=1`.
@@ -139,17 +139,16 @@ Watch it: the build URL is printed at the start, or
 gcloud builds list --project=$PROJECT --region=$REGION --limit=1
 
 # b. Landing has the smoke contact
-bq query --use_legacy_sql=false "select count(*) from core.interactions"
+bq query --use_legacy_sql=false "select count(*) from raw.interactions"
 ```
 
 ```bash
 # c. The dbt DAG ran by itself (Git Bash: PowerShell drops the `--` these commands need)
-gcloud composer environments run cdp-composer --location=us-central1 dags list-runs -- -d care_dbt_daily
+gcloud composer environments run cdp-composer --location=us-central1 dags list-runs -- -d dbt_care_daily
 gcloud composer environments run cdp-composer --location=us-central1 dags list-import-errors
 ```
 
-The first run appears ~4 minutes after `upload-dag` and takes ~5 minutes (`source_freshness`, then
-`dbt_build`). Its date is yesterday's interval: that is `catchup=False` running the latest one.
+The first run appears ~4 minutes after `upload-dag` and takes ~5 minutes (one task, `dbt_build`). Its date is yesterday's interval: that is `catchup=False` running the latest one.
 
 ```powershell
 # d. dbt wrote the marts (computed_ts = the run's time)
@@ -178,10 +177,10 @@ gcloud run jobs execute cdp-care-vendor --region=$REGION --wait `
 
 The job log ends with the numbers sent, and any skipped ones.
 
-**Run dbt now** instead of waiting for 02:00 IST, either way:
+**Run dbt now** instead of waiting for 06:00 IST (set `ingest_date` to today to load today's test data), either way:
 
 ```bash
-gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- care_dbt_daily
+gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- dbt_care_daily
 ```
 
 ```powershell

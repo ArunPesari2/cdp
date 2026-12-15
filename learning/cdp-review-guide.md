@@ -26,7 +26,7 @@ readable in milliseconds by channels and agents, with full history for analytics
       ├──────────────┬───────────────     ▼
       ▼              ▼              BigQuery ops.dead_letter
  Spanner          BigQuery
- Interaction      core.interactions                     ← landing
+ Interaction      raw.interactions                     ← landing
  (current state)  (history, at-least-once)
       │              │
       │              ▼  dbt (Composer DAG, daily, or by hand)
@@ -45,7 +45,7 @@ readable in milliseconds by channels and agents, with full history for analytics
 
 **Check yourself**
 1. Why are there two stores and not one?
-2. What is the only way a contact can leave the pipeline without reaching `core.interactions`?
+2. What is the only way a contact can leave the pipeline without reaching `raw.interactions`?
 
 ## 2. Repository layout
 
@@ -69,7 +69,7 @@ readable in milliseconds by channels and agents, with full history for analytics
 | --- | --- | --- |
 | `vendor/connect/ctr.sample.json` | The vendor's own format (modelled on Amazon Connect CTRs) | Adapter tests |
 | `events/care/contact_ended.v1.avsc` | The canonical event every source is converted to | Mirrored in `cdp_common/events.py` |
-| `bigquery/core/interactions.json`, `ops/dead_letter.json` | Landing table schemas | Terraform `data` stack |
+| `bigquery/raw/interactions.json`, `ops/dead_letter.json` | Landing table schemas | Terraform `data` stack |
 | `spanner/migrations/0001_init.sql` | `Customer`, `IdentityMap`, `Interaction` | Terraform `runtime` stack, applied in order |
 
 Conventions:
@@ -111,7 +111,7 @@ apart from `run()` so tests run it on the DirectRunner with a fake identity look
 | `Validate` | Required fields, allowed channels and intents | validation codes |
 | `Dedupe` | Drops a repeated `event_id` seen in the last 24 hours (state + timer per key) | (dropped, counted in a metric) |
 | `ResolveIdentity` | Phone → `customer_id` via Spanner `IdentityMap` | `UNKNOWN_IDENTITY` |
-| Sinks | Spanner `Interaction` (insert-or-update) and BigQuery `core.interactions` (streaming inserts) | — |
+| Sinks | Spanner `Interaction` (insert-or-update) and BigQuery `raw.interactions` (streaming inserts) | — |
 
 Every stage sends failures to a **dead-letter output**, flattened into `ops.dead_letter` with
 stage, error code, raw payload, `event_id` and `sequence_id`.
@@ -126,7 +126,7 @@ stage, error code, raw payload, `event_id` and `sequence_id`.
   running one in place; teardown cancels it (`CARE_ON_STOP` in `care-pipeline.env`).
 
 **Check yourself**
-5. Dedupe runs in the pipeline. Why can `core.interactions` still hold the same `event_id` twice?
+5. Dedupe runs in the pipeline. Why can `raw.interactions` still hold the same `event_id` twice?
 6. Why is the Spanner write an upsert, not an insert?
 
 ## 6. Spanner (current state)
@@ -146,16 +146,19 @@ stage, error code, raw payload, `event_id` and `sequence_id`.
 
 | Table | Partitioned by (day) | Clustered by | Written by |
 | --- | --- | --- | --- |
-| `core.interactions` | `event_ts` | `customer_id`, `channel` | Dataflow |
+| `raw.interactions` | `ingested_timestamp` (arrival) | `customer_id`, `channel` | Dataflow |
 | `ops.dead_letter` | `failed_ts` | `source`, `error_code` | Dataflow |
 
 Both come from `contracts/bigquery/` through the Terraform `data` stack.
 
-- **Partitioning** means a filter on `event_ts` reads only those days (cost).
+- **Partitioning** means a filter on the partition column reads only those days (cost).
+- **Raw on arrival, clean on event time:** `raw` is partitioned on `ingested_timestamp`, so a late contact
+  lands in today's partition and the next dbt run reads it. `clean.interactions` is partitioned on
+  `event_ts`, because people query by when the contact happened.
 - **Clustering** sorts rows inside a partition, so lookups by customer read less.
 
 **Check yourself**
-7. Which filter makes BigQuery skip partitions of `core.interactions`: `processed_ts` or `event_ts`?
+7. Which filter makes BigQuery skip partitions of `raw.interactions`: `ingested_timestamp` or `event_ts`?
 
 ## 8. dbt: clean and mart layers
 
@@ -169,15 +172,21 @@ One row per `event_id`. Incremental `merge`:
 
 | Run | Reads | Writes |
 | --- | --- | --- |
-| First run, or `--full-refresh` | All of `core.interactions` | `create or replace table` |
-| Later runs | Only `event_ts` in the last `late_arrival_days` (3, in `dbt_project.yml`) | Temp table, then `merge` on `event_id`: update if present, insert if new |
+| First run, or `--full-refresh` | All of `raw.interactions` | `create or replace table` |
+| Later runs (daily) | One raw day (T-1): `date(ingested_timestamp) = ingest_date` (default yesterday; Airflow passes `ds`) | Temp table, then a **scoped** `merge` on `event_id`: only the clean partitions whose dates appear in the batch's `event_ts` are read (`macros/scoped_merge.sql`) |
 
-- `qualify row_number() over (partition by event_id order by processed_ts desc) = 1` removes
+- `qualify row_number() over (partition by event_id order by ingested_timestamp desc) = 1` removes
   duplicates inside the batch. Without it the `merge` fails when one batch holds the same key twice.
-- The filter uses `current_timestamp()`, which BigQuery treats as a constant, so partitions are
-  skipped.
-- **Trade-off:** an event arriving more than ~3 days after it happened is skipped until a
-  `--full-refresh`. The demo story (21 days back) needs one.
+- **Scoped merge:** one small query lists the batch's distinct `event_ts` dates, and the merge gets
+  them as literals: `date(DBT_INTERNAL_DEST.event_ts) in (date '2026-11-24', ..., date '2026-12-15')`.
+  BigQuery reads only those clean partitions (normally 2-4); an empty day merges with `on (false)`.
+- **Late arrivals:** every T-1 event is loaded, however late, and matched in its own partition, so
+  reruns and retries update it, never insert it twice. (Tested 2026-12-15: a day with events 4, 12 and
+  21 days late, rerun twice, `unique(event_id)` passed.)
+- **Why a macro:** dbt fixes `incremental_predicates` at parse time, before the batch exists, and
+  dbt-bigquery has no custom strategies. The project's `bigquery__get_merge_sql` wraps dbt's merge for
+  models with `meta={'merge_scope_by': 'event_ts'}` only.
+- **Reruns:** Airflow passes the run's `ds` as `ingest_date`, so rerunning a day reloads that day.
 
 ### clean.dead_letter
 
@@ -188,10 +197,13 @@ One row per `event_id`. Incremental `merge`:
 One row per customer: counts, last contact, top intent, and a rule-based `care_risk`
 (`high`: a cancel request or 3+ contacts in 30 days; `medium`: 2; else `low`).
 **Enforced contract** in `mart.yml`: dbt fails the build if the columns or types drift.
+Full rebuild each run (small: one row per customer), so late events always count.
 
 ### mart.care_sequence_check
 
-The loss check, one row per `business_date` (the day the pipeline processed the record):
+The loss check, one row per `business_date` (the day the record was ingested). Incremental
+`insert_overwrite`: each run recomputes only the last `lookback_days` dates and replaces those
+partitions; older days no longer change, because raw is partitioned on ingestion:
 
 | Column | Meaning |
 | --- | --- |
@@ -221,7 +233,7 @@ failing test skips what depends on it.
 | --- | --- |
 | Environment | `cdp-composer`, Composer 3 small, in the `runtime` stack (destroyed at teardown), runs as `cdp-composer` |
 | dbt image | `transform/Dockerfile`: dbt + project; runs `dbt parse` at build time |
-| DAG | `transform/dags/care_dbt_daily.py`: `source_freshness` → `dbt_build` |
+| DAG | `transform/dags/dbt_care_daily.py`: one task, `dbt build --select {{ params.select }}` (default `tag:care`), daily 06:00 IST. A manual run can pick any model with `select` |
 | Operator | `KubernetesPodOperator`: each task is a pod running the dbt image in Composer's cluster |
 | Upload | `cicd/upload_dag.sh` fills in the image tag and project, copies the DAG to the environment bucket |
 
@@ -232,7 +244,7 @@ them apart and pins dbt's version per release.
 - `start_date` is fixed and in the past, and `catchup=False`: the scheduler creates **one** run for
   the latest finished interval at once, not one per missed day.
 - `is_paused_upon_creation=False`: a new DAG would otherwise start paused.
-- Schedule `30 20 * * *` UTC = 02:00 IST.
+- Schedule `30 0 * * *` UTC = 06:00 IST, just after the UTC day closes; `ds` is that day.
 - `max_active_runs=1`: two `merge`s at once must not happen.
 
 **Production note:** in a real setup Composer is always on and shared; a release only ships code,
@@ -288,7 +300,6 @@ Rules worth knowing:
 | Unit tests | `test_every_sequence_id_lands_once_in_events_or_dead_letters` |
 | dbt tests | Uniqueness, not-null, allowed values, enforced mart contract |
 | Mart | `care_sequence_check`: missed and duplicated numbers per day |
-| Freshness | `dbt source freshness` warns if landing is over 24 hours old |
 
 **Tested on 2026-12-13:** 411 records sent (2 smoke + 200 clean + 199 faulty incl. 6 resends + 10
 reused). The mart showed 405 records, 7 missed (exactly the 7 skipped), 11 duplicated (10 reused + 1
@@ -322,11 +333,11 @@ Budget alert: ₹2,000/month at 50/80/100%.
 4. A record lost between vendor and pipeline. `mart.care_sequence_check.missed_records` rises by the skipped count.
 5. Dedupe state lives 24 hours, and BigQuery streaming inserts are at-least-once; a replay or retry can add a row.
 6. Delivery is at-least-once; insert-or-update makes a repeat overwrite the same row instead of failing.
-7. `event_ts`, the partition column.
-8. It is in the 3-day window, so the `merge` matches it and updates it with the same values; nothing visibly changes.
+7. `ingested_timestamp`, the partition column (arrival time).
+8. Nothing: each run reads only the previous raw day. Only a resend ingested later, within 3 days of `event_ts`, is matched and updates it.
 9. Unique numbers between the lowest and highest seen are known; whatever is short of the range size is missing.
 10. `--full-refresh` (the tables were dropped).
-11. Dec 11 20:30 → Dec 12 20:30 UTC, the latest finished interval (logical date Dec 11).
+11. Dec 12 00:30 → Dec 13 00:30 UTC, the latest finished interval (`ds` Dec 12), so it loads raw day Dec 12.
 12. No; that interval already has a run. A fresh environment (new deploy after teardown) runs again.
 13. A pipeline cannot create the identity it runs as, and must not grant itself permissions.
 14. It bills by the hour; `runtime` is what teardown destroys. `data` keeps permanent, near-free things.

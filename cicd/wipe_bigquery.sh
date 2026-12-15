@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Delete the BigQuery history (core.interactions, ops.dead_letter, and every dbt table in clean and
+# Delete the BigQuery history (raw.interactions, ops.dead_letter, and every dbt table in clean and
 # mart) so the next deploy starts empty.
 # Needs: WIPE_BIGQUERY, CLOUDSDK_CORE_PROJECT. Skipped unless WIPE_BIGQUERY=true.
 #
@@ -7,10 +7,10 @@
 # on rows still in the streaming buffer (up to ~90 minutes after the last insert). The datasets and
 # their IAM stay; the next deploy's deploy-data step (Terraform, data stack) recreates the tables
 # from contracts/bigquery. A dropped table can still be restored within BigQuery's 7-day time travel
-# window, e.g. bq cp "core.interactions@<epoch_ms>" core.interactions
+# window, e.g. bq cp "raw.interactions@<epoch_ms>" raw.interactions
 # The clean and mart tables belong to dbt, so their names are not listed here: a BigQuery script
 # reads them from each dataset's INFORMATION_SCHEMA and drops them. The next dbt build (with
-# --full-refresh) recreates them from core and ops.
+# --full-refresh) recreates them from raw and ops.
 set -euo pipefail
 
 if [ "${WIPE_BIGQUERY}" != "true" ]; then
@@ -18,7 +18,7 @@ if [ "${WIPE_BIGQUERY}" != "true" ]; then
   exit 0
 fi
 
-for TABLE in core.interactions ops.dead_letter; do
+for TABLE in raw.interactions ops.dead_letter; do
   REF="${CLOUDSDK_CORE_PROJECT}:${TABLE}"
   if bq show "${REF}" >/dev/null 2>&1; then
     echo "== drop ${TABLE}"

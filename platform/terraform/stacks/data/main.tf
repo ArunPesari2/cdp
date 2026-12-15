@@ -63,10 +63,10 @@ resource "google_storage_bucket_iam_member" "sources_world" {
 
 # ── BigQuery ──────────────────────────────────────────────────────────────────
 
-resource "google_bigquery_dataset" "core" {
-  dataset_id                 = "core"
+resource "google_bigquery_dataset" "raw" {
+  dataset_id                 = "raw"
   location                   = var.bq_location
-  description                = "Resolved, deduplicated customer data (history)"
+  description                = "Raw landing data as ingested (at-least-once), partitioned on ingested_timestamp"
   labels                     = var.labels
   delete_contents_on_destroy = true
 }
@@ -98,15 +98,18 @@ resource "google_bigquery_dataset" "mart" {
 }
 
 resource "google_bigquery_table" "interactions" {
-  dataset_id          = google_bigquery_dataset.core.dataset_id
+  dataset_id          = google_bigquery_dataset.raw.dataset_id
   table_id            = "interactions"
   deletion_protection = false
-  schema              = file("${local.contracts}/core/interactions.json")
+  schema              = file("${local.contracts}/raw/interactions.json")
   clustering          = ["customer_id", "channel"]
 
+  # Partitioned on arrival (ingested_timestamp, set by the pipeline), not on event_ts: a late contact lands
+  # in today's partition, so dbt's "last N days of arrivals" filter always picks it up.
+  # Changing the partition field makes Terraform replace the table (its data is dropped).
   time_partitioning {
     type  = "DAY"
-    field = "event_ts"
+    field = "ingested_timestamp"
   }
 }
 
@@ -124,7 +127,7 @@ resource "google_bigquery_table" "dead_letter" {
 }
 
 resource "google_bigquery_dataset_iam_member" "dataflow_writes" {
-  for_each   = { core = google_bigquery_dataset.core.dataset_id, ops = google_bigquery_dataset.ops.dataset_id }
+  for_each   = { raw = google_bigquery_dataset.raw.dataset_id, ops = google_bigquery_dataset.ops.dataset_id }
   dataset_id = each.value
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${local.sa.dataflow}"
@@ -133,7 +136,7 @@ resource "google_bigquery_dataset_iam_member" "dataflow_writes" {
 # dbt runs as cdp-composer (Composer's KubernetesPodOperator pods): it reads landing, and creates and
 # replaces the tables in clean and mart. Running queries needs bigquery.jobUser (foundation stack).
 resource "google_bigquery_dataset_iam_member" "dbt_reads" {
-  for_each   = { core = google_bigquery_dataset.core.dataset_id, ops = google_bigquery_dataset.ops.dataset_id }
+  for_each   = { raw = google_bigquery_dataset.raw.dataset_id, ops = google_bigquery_dataset.ops.dataset_id }
   dataset_id = each.value
   role       = "roles/bigquery.dataViewer"
   member     = "serviceAccount:${local.sa.composer}"

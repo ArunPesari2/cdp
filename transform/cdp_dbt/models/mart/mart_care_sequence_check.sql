@@ -4,7 +4,7 @@
   accepted (clean.interactions) or rejected (clean.dead_letter). A good day has missed_records = 0
   and duplicated_records = 0.
 
-  business_date: the day the pipeline processed the record (processed_ts, or failed_ts for a reject),
+  business_date: the day the record was ingested (ingested_timestamp, or failed_ts for a reject),
   not the day of the call: demo contacts are backdated, so event dates would scatter one run over weeks.
 
   A record is one contact (event_id) per number. A resend is not a duplicate: clean.interactions keeps
@@ -16,17 +16,32 @@
   Limits: each day is checked on its own, so a number lost at a day boundary, or reused on another
   day, is not counted. Each vendor run restarts at 1 unless given --start-seq, so two runs on one day
   show as duplicates. Numbers sent in the last minutes count as missed until dbt runs again.
+
+  Incremental insert_overwrite: business_date is the ingestion day, and raw is partitioned on ingestion,
+  so a day stops changing once it is past. Each run recomputes only the last lookback_days dates and
+  replaces those partitions whole; older days are left as they are. --full-refresh recomputes every day.
 #}
-{{ config(alias='care_sequence_check') }}
+{{ config(
+    alias='care_sequence_check',
+    materialized='incremental',
+    incremental_strategy='insert_overwrite',
+    partition_by={'field': 'business_date', 'data_type': 'date', 'granularity': 'day'}
+) }}
 
 with landed as (
-    select distinct date(processed_ts) as business_date, sequence_id, event_id, 'accepted' as outcome
+    select distinct date(ingested_timestamp) as business_date, sequence_id, event_id, 'accepted' as outcome
     from {{ ref('clean_interactions') }}
     where sequence_id is not null
+    {% if is_incremental() %}
+    and ingested_timestamp >= timestamp(date_sub(current_date(), interval {{ var('lookback_days') }} day))
+    {% endif %}
     union all
     select distinct failed_date, sequence_id, coalesce(event_id, ''), 'rejected'
     from {{ ref('clean_dead_letter') }}
     where sequence_id is not null
+    {% if is_incremental() %}
+    and failed_date >= date_sub(current_date(), interval {{ var('lookback_days') }} day)
+    {% endif %}
 )
 
 select

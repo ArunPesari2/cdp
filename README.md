@@ -27,9 +27,9 @@ and Cloud Build.
 | Vendor stream | Pub/Sub `vendor-care-ctr` | — |
 | Care pipeline | Dataflow `care-pipeline` (Flex Template, streaming) | `pipelines/` |
 | Current state | Spanner `cdp-instance/cdp` | `contracts/spanner/migrations/` |
-| History, dead letters | BigQuery `core.interactions`, `ops.dead_letter` | `contracts/bigquery/` |
+| History, dead letters | BigQuery `raw.interactions`, `ops.dead_letter` | `contracts/bigquery/` |
 | Clean and mart layers | BigQuery `clean.*`, `mart.*` (built by dbt) | `transform/cdp_dbt/` |
-| dbt schedule | Cloud Composer `cdp-composer`, DAG `care_dbt_daily` (dbt image in KubernetesPodOperator pods) | `transform/dags/`, `transform/Dockerfile` |
+| dbt schedule | Cloud Composer `cdp-composer`, DAG `dbt_care_daily`: `dbt build --select tag:care`, or any model via the `select` param (dbt image in a KubernetesPodOperator pod) | `transform/dags/`, `transform/Dockerfile` |
 | Customer API | Cloud Run service `customer-api` (authenticated) | `serving/customer-api/` |
 
 ## Infrastructure and delivery
@@ -355,10 +355,10 @@ gcloud run jobs execute cdp-care-vendor --project=$PROJECT --region=$REGION --wa
 gcloud run jobs executions list --job=cdp-care-vendor --project=$PROJECT --region=$REGION --limit=1
 gcloud run jobs executions cancel <EXECUTION_NAME> --project=$PROJECT --region=$REGION
 
-# Every contact carries a sequence_id (resends repeat it). Missing numbers in core.interactions
+# Every contact carries a sequence_id (resends repeat it). Missing numbers in raw.interactions
 # are in ops.dead_letter; anything in neither table was lost:
 #   SELECT s FROM UNNEST(GENERATE_ARRAY(1, <last sequence_id>)) s
-#   WHERE s NOT IN (SELECT sequence_id FROM core.interactions WHERE sequence_id IS NOT NULL)
+#   WHERE s NOT IN (SELECT sequence_id FROM raw.interactions WHERE sequence_id IS NOT NULL)
 #     AND s NOT IN (SELECT sequence_id FROM ops.dead_letter WHERE sequence_id IS NOT NULL)
 # After a dbt build, mart.care_sequence_check shows per day the sequence_id range, missed and duplicated records.
 
@@ -381,12 +381,12 @@ BigQuery has three layers. Dataflow writes the landing tables; dbt builds the ot
 
 | Layer | Dataset | Built by | Tables |
 | --- | --- | --- | --- |
-| Landing | `core`, `ops` | Dataflow (schemas in `contracts/bigquery/`) | `interactions` (at-least-once: may repeat an `event_id`), `dead_letter` |
+| Landing | `raw`, `ops` | Dataflow (schemas in `contracts/bigquery/`) | `interactions` (at-least-once: may repeat an `event_id`), `dead_letter` |
 | Clean | `clean` | dbt | `interactions` (one row per `event_id`, incremental merge), `dead_letter` (without the raw payload) |
 | Mart | `mart` | dbt | `customer_care_summary` (care history and `care_risk` per customer, enforced contract), `care_sequence_check` (per day: `sequence_id` range, missed and duplicated records) |
 
 Terraform (`data` stack) creates the `clean` and `mart` datasets; dbt creates and owns the tables in
-them. While deployed, Composer runs dbt daily at 02:00 IST (and once right after each deploy); you
+them. While deployed, Composer runs dbt daily at 06:00 IST, loading the previous UTC day of raw (and once right after each deploy); you
 can also run it by hand from a laptop. It needs only BigQuery, so it also works after a teardown that
 kept the history (`_WIPE_BIGQUERY=false`). Every query is capped
 at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`).
@@ -404,7 +404,6 @@ $env:CDP_PROJECT = "learning-dev-2026-07"
 ..\..\.venv-dbt\Scripts\dbt build --profiles-dir .                    # every model, then its tests, in order
 ..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --full-refresh     # after a teardown wiped BigQuery
 ..\..\.venv-dbt\Scripts\dbt build --profiles-dir . --select clean_interactions+   # one model and all downstream
-..\..\.venv-dbt\Scripts\dbt source freshness --profiles-dir .         # warns if core.interactions is > 24 h old
 ```
 
 ## Cost

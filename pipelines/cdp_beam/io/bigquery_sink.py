@@ -4,7 +4,7 @@ import apache_beam as beam
 
 
 class WriteBigQuery(beam.PTransform):
-    """table like 'core.interactions'."""
+    """table like 'raw.interactions'."""
 
     def __init__(self, project: str, table: str):
         super().__init__()

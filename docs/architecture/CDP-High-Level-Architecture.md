@@ -223,13 +223,13 @@ Key design rules:
 | Table | Partition | Cluster | Notes |
 | --- | --- | --- | --- |
 | `raw.events` | DATE(event_ts) | source, event_type | Append-only, as received |
-| `core.interactions` | DATE(event_ts) | customer_id, channel | Resolved and deduplicated |
+| `raw.interactions` | DATE(ingested_timestamp) | customer_id, channel | Resolved; at-least-once. Partitioned on arrival so late events land in the newest partition |
 | `core.customer_history` | DATE(valid_from) | customer_id | SCD Type 2: valid_from, valid_to, is_current |
 | `core.identity_history` | DATE(changed_at) | customer_id | Every link, merge and split, for audit |
 | `clean.interactions` | DATE(event_ts) | customer_id, channel | dbt: one row per event_id (removes at-least-once duplicates) |
 | `clean.dead_letter` | DATE(failed_ts) | source, error_code | dbt: rejects without the raw payload (PII) |
 | `mart.customer_care_summary` | none | customer_id | dbt: care history and `care_risk` per customer; enforced column contract |
-| `mart.care_sequence_check` | none | none | dbt: loss check per day: `sequence_id` range, missed and duplicated records |
+| `mart.care_sequence_check` | business_date | none | dbt: loss check per ingestion day, last `lookback_days` dates rebuilt each run: `sequence_id` range, missed and duplicated records |
 | `mart.customer_traits` | DATE(computed_at) | customer_id | Source for reverse ETL to Spanner |
 | `ops.dead_letter` | DATE(received_ts) | source, error_code | Rejected events with reason |
 

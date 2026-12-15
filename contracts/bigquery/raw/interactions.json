@@ -12,5 +12,5 @@
   {"name": "duration_sec", "type": "INT64", "mode": "NULLABLE"},
   {"name": "queue", "type": "STRING", "mode": "NULLABLE"},
   {"name": "summary", "type": "STRING", "mode": "NULLABLE"},
-  {"name": "processed_ts", "type": "TIMESTAMP", "mode": "REQUIRED"}
+  {"name": "ingested_timestamp", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "When the pipeline wrote the row to BigQuery (UTC); the partition column"}
 ]
