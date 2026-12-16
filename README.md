@@ -396,10 +396,11 @@ at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`, ove
 downstream recompute those days too):
 
 ```bash
-gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- dbt_care_daily   -c '{"select": "clean_interactions+", "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
+gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- dbt_care_daily   -c '{"select": "clean_interactions+", "history_load": true, "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
 ```
 
-From a laptop: `dbt build --profiles-dir . --select clean_interactions+ --vars "{ingest_start: '2026-12-01', ingest_end: '2026-12-10'}"`.
+From a laptop: `dbt build --profiles-dir . --select clean_interactions+ --vars "{history_load: true, ingest_start: '2026-12-01', ingest_end: '2026-12-10'}"`.
+Without `history_load: true` the dates are refused; a normal run loads only the run's `ds`.
 
 ```powershell
 # Once per machine: dbt's own virtual environment (kept apart from .venv: dbt and Beam pin

@@ -1,30 +1,38 @@
 {#
   ingest_range(): the raw ingestion days (UTC) one run loads, as two SQL date literals {start, end}.
-  A daily run loads one day (start = end); a history load (backfill) loads a range in one run.
 
-  Variables (the Airflow DAG passes all three; '' counts as not given):
-    ingest_start, ingest_end  'YYYY-MM-DD', inclusive. Only ingest_start: that one day.
-                              Only ingest_end: refused, so a typo can't silently load from run_date.
-    run_date                  the default day when no range is given: the DAG passes its ds.
-  Nothing given (a laptop run): yesterday (UTC).
+  Variables (the Airflow DAG passes all four; '' counts as not given):
+    history_load              true: load ingest_start..ingest_end (inclusive), both required.
+                              false (default): load run_date only; ingest_start/ingest_end must be empty,
+                              so dates given by mistake are refused, never silently ignored.
+    ingest_start, ingest_end  'YYYY-MM-DD', used only with history_load. start = end loads one past day.
+    run_date                  the day a normal run loads: the DAG passes its ds.
+  Normal run without run_date (a laptop run with no --vars): yesterday (UTC).
 
   Checked here, so a laptop run is checked too: a real date (YYYY-MM-DD) and start <= end.
   Returned as literals ("date '2026-12-01'"): BigQuery prunes partitions only on constants.
 #}
 {% macro ingest_range() %}
+    {#- 'true', True and 1 all count as true: a laptop --vars and the DAG's rendered param differ in type -#}
+    {%- set history_load = (var('history_load', false) | string | lower) in ['true', '1', 'yes'] -%}
     {%- set start = var('ingest_start', none) or none -%}
     {%- set end = var('ingest_end', none) or none -%}
     {%- set run_date = var('run_date', none) or none -%}
 
-    {%- if end and not start -%}
-        {{ exceptions.raise_compiler_error("ingest_end given without ingest_start") }}
-    {%- endif -%}
-    {%- set start = start or run_date -%}
-    {%- set end = end or start -%}
-
-    {%- if start is none -%}
-        {%- set yesterday = "date_sub(current_date(), interval 1 day)" -%}
-        {{ return({'start': yesterday, 'end': yesterday}) }}
+    {%- if history_load -%}
+        {%- if not (start and end) -%}
+            {{ exceptions.raise_compiler_error("history_load needs both ingest_start and ingest_end") }}
+        {%- endif -%}
+    {%- else -%}
+        {%- if start or end -%}
+            {{ exceptions.raise_compiler_error("ingest_start/ingest_end are used only with history_load: true") }}
+        {%- endif -%}
+        {%- if run_date is none -%}
+            {%- set yesterday = "date_sub(current_date(), interval 1 day)" -%}
+            {{ return({'start': yesterday, 'end': yesterday}) }}
+        {%- endif -%}
+        {%- set start = run_date -%}
+        {%- set end = run_date -%}
     {%- endif -%}
 
     {%- for d in [start, end] -%}

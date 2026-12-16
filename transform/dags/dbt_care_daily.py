@@ -18,19 +18,20 @@ Params (a scheduled run uses the defaults; a manual run can set any of them):
                    clean_interactions+                a model and everything downstream
                    +mart_care_sequence_check          a model and everything it depends on
                    clean_dead_letter mart_care_sequence_check    several, space-separated
-  ingest_start   the first raw day (UTC) clean_interactions loads, inclusive. Default: the run's ds,
-                 the day that just ended (the 00:30 UTC run on Dec 15 has ds = Dec 14), so a rerun loads
-                 that day. Given alone: that one day.
-  ingest_end     the last raw day, inclusive, for a history load (backfill) of a range in one run.
-                 Needs ingest_start. dbt checks both (macros/ingest_range.sql) before building anything.
+  history_load   false (default): clean_interactions loads the run's ds, the UTC day that just ended
+                 (the 00:30 UTC run on Dec 15 has ds = Dec 14); ingest_start/ingest_end must be empty.
+                 true: a history load (backfill) of ingest_start..ingest_end in one run.
+  ingest_start   with history_load: the first raw day (UTC) to load, inclusive.
+  ingest_end     with history_load: the last raw day, inclusive. start = end reloads one past day.
+                 dbt checks all three together (macros/ingest_range.sql) before building anything.
   lookback_days  how many recent business dates mart_care_sequence_check recomputes, default 3.
                  With a range it also recomputes from ingest_start on.
   max_gb_billed  BigQuery cost cap per query in GB, default 1. Raise it for a long history load.
 Examples:
-  rebuild one table for one day:
-    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions", "ingest_start": "2026-12-14"}'
+  rebuild one table for one past day:
+    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions", "history_load": true, "ingest_start": "2026-12-14", "ingest_end": "2026-12-14"}'
   history load of Dec 1-10, then the marts:
-    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions+", "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
+    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions+", "history_load": true, "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
 """
 
 import pendulum
@@ -55,9 +56,11 @@ with DAG(
     tags=["cdp", "dbt", "care"],
     params={
         "select": Param("tag:care", type="string", minLength=1),
-        # Airflow checks each param alone; dbt checks them together (end needs start, start <= end).
-        "ingest_start": Param(None, type=["null", "string"], format="date"),  # None = the run's ds
-        "ingest_end": Param(None, type=["null", "string"], format="date"),  # None = ingest_start
+        # Airflow checks each param alone; dbt checks them together (history_load needs both dates,
+        # a normal run takes none, start <= end).
+        "history_load": Param(False, type="boolean"),
+        "ingest_start": Param(None, type=["null", "string"], format="date"),
+        "ingest_end": Param(None, type=["null", "string"], format="date"),
         "lookback_days": Param(3, type="integer", minimum=1),
         "max_gb_billed": Param(1, type="integer", minimum=1, maximum=100),
     },
@@ -73,7 +76,7 @@ with DAG(
             "--select", "{{ params.select }}",
             # A param left empty goes as '' and dbt reads it as not given (macros/ingest_range.sql).
             "--vars",
-            "{lookback_days: {{ params.lookback_days }}, run_date: '{{ ds }}', "
+            "{lookback_days: {{ params.lookback_days }}, run_date: '{{ ds }}', history_load: {{ params.history_load }}, "
             "ingest_start: '{{ params.ingest_start or '' }}', ingest_end: '{{ params.ingest_end or '' }}'}",
         ],
         # env_vars is templated too. profiles.yml reads DBT_MAX_BYTES_BILLED as maximum_bytes_billed.

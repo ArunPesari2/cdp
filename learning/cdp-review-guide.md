@@ -187,11 +187,11 @@ One row per `event_id`. Incremental `merge`:
   dbt-bigquery has no custom strategies. The project's `bigquery__get_merge_sql` wraps dbt's merge for
   models with `meta={'merge_scope_by': 'event_ts'}` only.
 - **Reruns:** Airflow passes the run's `ds` as `run_date`, so rerunning a day reloads that day.
-- **History load (backfill):** DAG params `ingest_start` and `ingest_end` load a range of raw days in
-  one run: one read of the range, one dedupe across all its days, one scoped merge over every event date
+- **History load (backfill):** DAG param `history_load: true` with `ingest_start` and `ingest_end` loads a
+  range of raw days in one run (without `history_load` the dates are refused): one read of the range, one dedupe across all its days, one scoped merge over every event date
   in it. Not one run per day (10 pods, 10 merges), and not dbt `microbatch`, whose batches overwrite one
-  `event_ts` day from one ingestion day, so late arrivals would be lost. dbt checks the range (end needs
-  start, start <= end, real dates) before building anything. A long load can raise the cost cap
+  `event_ts` day from one ingestion day, so late arrivals would be lost. dbt checks the range (both dates
+  with history_load, none without, start <= end, real dates) before building anything. A long load can raise the cost cap
   (`max_gb_billed`, default 1 GB). (Tested 2026-12-16: Dec 1-10 in one run, rerun, overlapping Dec 8-12:
   no duplicates; a contact 26 days late sent twice landed once.)
 
