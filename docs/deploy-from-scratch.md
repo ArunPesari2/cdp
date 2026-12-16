@@ -177,7 +177,7 @@ gcloud run jobs execute cdp-care-vendor --region=$REGION --wait `
 
 The job log ends with the numbers sent, and any skipped ones.
 
-**Run dbt now** instead of waiting for 06:00 IST (set `ingest_date` to today to load today's test data), either way:
+**Run dbt now** instead of waiting for 06:00 IST (set `ingest_start` to today to load today's test data), either way:
 
 ```bash
 gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- dbt_care_daily

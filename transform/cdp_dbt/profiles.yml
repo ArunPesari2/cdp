@@ -13,5 +13,7 @@ cdp:
       location: US # must match bq_location in platform/terraform/envs/<env>/terraform.tfvars
       threads: 4
       job_execution_timeout_seconds: 300
-      # Cost guard: BigQuery refuses (and does not bill) any query that would scan more than 1 GB.
-      maximum_bytes_billed: 1000000000
+      # Cost guard: BigQuery refuses (and does not bill) any query that would scan more than this.
+      # 1 GB by default; a history load can raise it (DAG param max_gb_billed sets DBT_MAX_BYTES_BILLED).
+      # as_number: env_var always returns a string, and this field must be a number.
+      maximum_bytes_billed: "{{ env_var('DBT_MAX_BYTES_BILLED', '1000000000') | as_number }}"

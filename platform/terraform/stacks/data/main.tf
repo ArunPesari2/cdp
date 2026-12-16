@@ -105,7 +105,7 @@ resource "google_bigquery_table" "interactions" {
   clustering          = ["customer_id", "channel"]
 
   # Partitioned on arrival (ingested_timestamp, set by the pipeline), not on event_ts: a late contact lands
-  # in today's partition, so dbt's "last N days of arrivals" filter always picks it up.
+  # in today's partition, so dbt's load of one arrival day (or a range, for a history load) always picks it up.
   # Changing the partition field makes Terraform replace the table (its data is dropped).
   time_partitioning {
     type  = "DAY"

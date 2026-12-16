@@ -18,11 +18,19 @@ Params (a scheduled run uses the defaults; a manual run can set any of them):
                    clean_interactions+                a model and everything downstream
                    +mart_care_sequence_check          a model and everything it depends on
                    clean_dead_letter mart_care_sequence_check    several, space-separated
-  ingest_date    the raw day (UTC) clean_interactions loads. Default: the run's ds, the day that just
-                 ended (the 00:30 UTC run on Dec 15 has ds = Dec 14), so a rerun or backfill loads that day.
+  ingest_start   the first raw day (UTC) clean_interactions loads, inclusive. Default: the run's ds,
+                 the day that just ended (the 00:30 UTC run on Dec 15 has ds = Dec 14), so a rerun loads
+                 that day. Given alone: that one day.
+  ingest_end     the last raw day, inclusive, for a history load (backfill) of a range in one run.
+                 Needs ingest_start. dbt checks both (macros/ingest_range.sql) before building anything.
   lookback_days  how many recent business dates mart_care_sequence_check recomputes, default 3.
-Example, rebuild one table for one day:
-  gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions", "ingest_date": "2026-12-14"}'
+                 With a range it also recomputes from ingest_start on.
+  max_gb_billed  BigQuery cost cap per query in GB, default 1. Raise it for a long history load.
+Examples:
+  rebuild one table for one day:
+    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions", "ingest_start": "2026-12-14"}'
+  history load of Dec 1-10, then the marts:
+    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions+", "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
 """
 
 import pendulum
@@ -47,8 +55,11 @@ with DAG(
     tags=["cdp", "dbt", "care"],
     params={
         "select": Param("tag:care", type="string", minLength=1),
-        "ingest_date": Param(None, type=["null", "string"], format="date"),  # None = the run's ds
+        # Airflow checks each param alone; dbt checks them together (end needs start, start <= end).
+        "ingest_start": Param(None, type=["null", "string"], format="date"),  # None = the run's ds
+        "ingest_end": Param(None, type=["null", "string"], format="date"),  # None = ingest_start
         "lookback_days": Param(3, type="integer", minimum=1),
+        "max_gb_billed": Param(1, type="integer", minimum=1, maximum=100),
     },
 ) as dag:
     KubernetesPodOperator(
@@ -60,9 +71,13 @@ with DAG(
         arguments=[
             "build",
             "--select", "{{ params.select }}",
-            "--vars", "{lookback_days: {{ params.lookback_days }}, ingest_date: '{{ params.ingest_date or ds }}'}",
+            # A param left empty goes as '' and dbt reads it as not given (macros/ingest_range.sql).
+            "--vars",
+            "{lookback_days: {{ params.lookback_days }}, run_date: '{{ ds }}', "
+            "ingest_start: '{{ params.ingest_start or '' }}', ingest_end: '{{ params.ingest_end or '' }}'}",
         ],
-        env_vars={"CDP_PROJECT": PROJECT},
+        # env_vars is templated too. profiles.yml reads DBT_MAX_BYTES_BILLED as maximum_bytes_billed.
+        env_vars={"CDP_PROJECT": PROJECT, "DBT_MAX_BYTES_BILLED": "{{ params.max_gb_billed * 1000000000 }}"},
         # Composer 3: user pods run in this namespace, reached through the environment's kube config.
         namespace="composer-user-workloads",
         kubernetes_conn_id="kubernetes_default",

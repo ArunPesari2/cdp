@@ -389,7 +389,17 @@ Terraform (`data` stack) creates the `clean` and `mart` datasets; dbt creates an
 them. While deployed, Composer runs dbt daily at 06:00 IST, loading the previous UTC day of raw (and once right after each deploy); you
 can also run it by hand from a laptop. It needs only BigQuery, so it also works after a teardown that
 kept the history (`_WIPE_BIGQUERY=false`). Every query is capped
-at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`).
+at 1 GB scanned (`maximum_bytes_billed` in `transform/cdp_dbt/profiles.yml`, overridable with
+`DBT_MAX_BYTES_BILLED`).
+
+**History load (backfill)** of clean from a range of raw ingestion days, in one run (the marts
+downstream recompute those days too):
+
+```bash
+gcloud composer environments run cdp-composer --location=us-central1 dags trigger -- dbt_care_daily   -c '{"select": "clean_interactions+", "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
+```
+
+From a laptop: `dbt build --profiles-dir . --select clean_interactions+ --vars "{ingest_start: '2026-12-01', ingest_end: '2026-12-10'}"`.
 
 ```powershell
 # Once per machine: dbt's own virtual environment (kept apart from .venv: dbt and Beam pin

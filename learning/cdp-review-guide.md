@@ -173,7 +173,7 @@ One row per `event_id`. Incremental `merge`:
 | Run | Reads | Writes |
 | --- | --- | --- |
 | First run, or `--full-refresh` | All of `raw.interactions` | `create or replace table` |
-| Later runs (daily) | One raw day (T-1): `date(ingested_timestamp) = ingest_date` (default yesterday; Airflow passes `ds`) | Temp table, then a **scoped** `merge` on `event_id`: only the clean partitions whose dates appear in the batch's `event_ts` are read (`macros/scoped_merge.sql`) |
+| Later runs (daily) | One raw day (T-1): `date(ingested_timestamp) between start and end`, both = the run's `ds` (`macros/ingest_range.sql`) | Temp table, then a **scoped** `merge` on `event_id`: only the clean partitions whose dates appear in the batch's `event_ts` are read (`macros/scoped_merge.sql`) |
 
 - `qualify row_number() over (partition by event_id order by ingested_timestamp desc) = 1` removes
   duplicates inside the batch. Without it the `merge` fails when one batch holds the same key twice.
@@ -186,7 +186,14 @@ One row per `event_id`. Incremental `merge`:
 - **Why a macro:** dbt fixes `incremental_predicates` at parse time, before the batch exists, and
   dbt-bigquery has no custom strategies. The project's `bigquery__get_merge_sql` wraps dbt's merge for
   models with `meta={'merge_scope_by': 'event_ts'}` only.
-- **Reruns:** Airflow passes the run's `ds` as `ingest_date`, so rerunning a day reloads that day.
+- **Reruns:** Airflow passes the run's `ds` as `run_date`, so rerunning a day reloads that day.
+- **History load (backfill):** DAG params `ingest_start` and `ingest_end` load a range of raw days in
+  one run: one read of the range, one dedupe across all its days, one scoped merge over every event date
+  in it. Not one run per day (10 pods, 10 merges), and not dbt `microbatch`, whose batches overwrite one
+  `event_ts` day from one ingestion day, so late arrivals would be lost. dbt checks the range (end needs
+  start, start <= end, real dates) before building anything. A long load can raise the cost cap
+  (`max_gb_billed`, default 1 GB). (Tested 2026-12-16: Dec 1-10 in one run, rerun, overlapping Dec 8-12:
+  no duplicates; a contact 26 days late sent twice landed once.)
 
 ### clean.dead_letter
 
@@ -203,7 +210,8 @@ Full rebuild each run (small: one row per customer), so late events always count
 
 The loss check, one row per `business_date` (the day the record was ingested). Incremental
 `insert_overwrite`: each run recomputes only the last `lookback_days` dates and replaces those
-partitions; older days no longer change, because raw is partitioned on ingestion:
+partitions; older days no longer change, because raw is partitioned on ingestion. A history load
+recomputes from `ingest_start` on, since those ingestion days changed:
 
 | Column | Meaning |
 | --- | --- |
@@ -334,7 +342,7 @@ Budget alert: ₹2,000/month at 50/80/100%.
 5. Dedupe state lives 24 hours, and BigQuery streaming inserts are at-least-once; a replay or retry can add a row.
 6. Delivery is at-least-once; insert-or-update makes a repeat overwrite the same row instead of failing.
 7. `ingested_timestamp`, the partition column (arrival time).
-8. Nothing: each run reads only the previous raw day. Only a resend ingested later, within 3 days of `event_ts`, is matched and updates it.
+8. Nothing: each run reads only the previous raw day. A resend ingested later is matched in its own partition (scoped merge) and updates it, however late.
 9. Unique numbers between the lowest and highest seen are known; whatever is short of the range size is missing.
 10. `--full-refresh` (the tables were dropped).
 11. Dec 12 00:30 → Dec 13 00:30 UTC, the latest finished interval (`ds` Dec 12), so it loads raw day Dec 12.

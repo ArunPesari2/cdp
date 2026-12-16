@@ -4,21 +4,22 @@
   BigQuery streaming inserts, whose de-duplication is best effort only). This model keeps one.
 
   Scoped incremental merge, once a day:
-    Source: all of T-1 in raw: the ingest_date partition (ingested_timestamp), by default yesterday.
+    Source: all of T-1 in raw: one ingested_timestamp partition, by default yesterday.
+            A history load (backfill) reads a range of raw days in the same single run; the dedupe
+            and the scoped merge below work the same for one day or many.
     Target: the MERGE reads only the clean partitions whose dates appear in the batch's event_ts
             (macros/scoped_merge.sql, opted in with meta merge_scope_by). A late event is matched in its
             own partition, so reruns and retries update it, never insert it twice, however late it is.
   dbt build --full-refresh rebuilds it from all of raw.
 
   Cost: BigQuery skips partitions only when the filter compares to a constant: raw is filtered on the
-  literal ingest_date, clean on the literal list of batch dates (normally 2-4 partitions).
+  literal ingest days, clean on the literal list of batch dates (normally 2-4 partitions; a backfill
+  touches every event date in its range).
 
-  Variable (the Airflow DAG passes it; without --vars dbt uses the default):
-    ingest_date    'YYYY-MM-DD', the raw day to load. Default: yesterday (UTC). Airflow passes the
-                   run's ds, so a rerun or backfill of a day loads that same day.
+  Variables ingest_start, ingest_end, run_date: which raw days to load, see macros/ingest_range.sql.
+  Airflow passes the run's ds as run_date, so a rerun of a day loads that same day.
 #}
-{%- set ingest_date = var('ingest_date', none) -%}
-{%- set day = "date '" ~ ingest_date ~ "'" if ingest_date else "date_sub(current_date(), interval 1 day)" -%}
+{%- set ingest = ingest_range() -%}
 
 {{ config(
     alias='interactions',
@@ -35,8 +36,8 @@ with landed as (
     select *
     from {{ source('raw', 'interactions') }}
     {% if is_incremental() %}
-    -- date() on the partition column still prunes to one partition (checked with a dry run: 1 of 3 days scanned)
-    where date(ingested_timestamp) = {{ day }}
+    -- date() on the partition column still prunes to those partitions (checked with a dry run: 1 of 3 days scanned)
+    where date(ingested_timestamp) between {{ ingest.start }} and {{ ingest.end }}
     {% endif %}
 ),
 

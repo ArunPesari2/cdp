@@ -20,7 +20,11 @@
   Incremental insert_overwrite: business_date is the ingestion day, and raw is partitioned on ingestion,
   so a day stops changing once it is past. Each run recomputes only the last lookback_days dates and
   replaces those partitions whole; older days are left as they are. --full-refresh recomputes every day.
+  A history load of clean (ingest_start..ingest_end, macros/ingest_range.sql) changes those ingestion
+  days, so the window starts at ingest_start when that is earlier: from there to today is recomputed.
 #}
+{%- set ingest = ingest_range() -%}
+{%- set since = "least(" ~ ingest.start ~ ", date_sub(current_date(), interval " ~ var('lookback_days') ~ " day))" -%}
 {{ config(
     alias='care_sequence_check',
     materialized='incremental',
@@ -33,14 +37,14 @@ with landed as (
     from {{ ref('clean_interactions') }}
     where sequence_id is not null
     {% if is_incremental() %}
-    and ingested_timestamp >= timestamp(date_sub(current_date(), interval {{ var('lookback_days') }} day))
+    and ingested_timestamp >= timestamp({{ since }})
     {% endif %}
     union all
     select distinct failed_date, sequence_id, coalesce(event_id, ''), 'rejected'
     from {{ ref('clean_dead_letter') }}
     where sequence_id is not null
     {% if is_incremental() %}
-    and failed_date >= date_sub(current_date(), interval {{ var('lookback_days') }} day)
+    and failed_date >= {{ since }}
     {% endif %}
 )
 
