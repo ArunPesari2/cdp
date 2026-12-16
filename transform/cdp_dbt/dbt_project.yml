@@ -5,7 +5,7 @@
 name: cdp_dbt
 version: "1.0.0"
 config-version: 2
-profile: cdp
+profile: cdp # the connection: the profile named cdp in profiles.yml (its target: dev output)
 
 model-paths: ["models"]
 macro-paths: ["macros"]
@@ -23,6 +23,23 @@ models:
     +tags: ["care"]
     # +schema is the BigQuery dataset. macros/generate_schema_name.sql makes dbt use it as given,
     # instead of dbt's default "<target dataset>_<schema>".
+    # +materialized is the folder's default; a model's own config() overrides it (file wins over folder).
+    # Without it dbt's default is view.
+    #
+    # | Value             | What dbt creates    | Each run                                                   |
+    # | ----------------- | ------------------- | ---------------------------------------------------------- |
+    # | table             | a table             | create or replace the whole table                          |
+    # | view              | a saved query       | recreate the view; no data stored                          |
+    # | incremental       | a table             | only new/changed rows: merge, insert_overwrite, microbatch |
+    # | ephemeral         | nothing             | its SQL is pasted as a CTE into models that ref it         |
+    # | materialized_view | a materialized view | BigQuery refreshes it itself                               |
+    #
+    # | Model                      | Materialized                 | Set in       |
+    # | -------------------------- | ---------------------------- | ------------ |
+    # | clean_interactions         | incremental merge (scoped)   | model config |
+    # | clean_dead_letter          | table (rebuilt whole)        | folder below |
+    # | mart_care_sequence_check   | incremental insert_overwrite | model config |
+    # | mart_customer_care_summary | table (rebuilt whole)        | folder below |
     clean:
       +schema: clean
       +materialized: table

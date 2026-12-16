@@ -12,26 +12,43 @@ Runs as soon as it is uploaded: start_date is in the past and catchup=False, so 
 creates one run for the latest finished interval (not one per missed day), then one per day after.
 is_paused_upon_creation=False, because a new DAG is otherwise paused and never runs.
 
-Params (a scheduled run uses the defaults; a manual run can set any of them):
-  select         what to build, any dbt selection. Default tag:care (everything). Examples:
-                   clean_interactions                 one model
-                   clean_interactions+                a model and everything downstream
-                   +mart_care_sequence_check          a model and everything it depends on
-                   clean_dead_letter mart_care_sequence_check    several, space-separated
-  history_load   false (default): clean_interactions loads the run's ds, the UTC day that just ended
-                 (the 00:30 UTC run on Dec 15 has ds = Dec 14); ingest_start/ingest_end must be empty.
-                 true: a history load (backfill) of ingest_start..ingest_end in one run.
-  ingest_start   with history_load: the first raw day (UTC) to load, inclusive.
-  ingest_end     with history_load: the last raw day, inclusive. start = end reloads one past day.
-                 dbt checks all three together (macros/ingest_range.sql) before building anything.
-  lookback_days  how many recent business dates mart_care_sequence_check recomputes, default 3.
-                 With a range it also recomputes from ingest_start on.
-  max_gb_billed  BigQuery cost cap per query in GB, default 1. Raise it for a long history load.
-Examples:
+Params: a scheduled run uses the defaults; a manual run can set any of them.
+
+| Param         | Default  | Meaning                                                                     |
+| ------------- | -------- | --------------------------------------------------------------------------- |
+| select        | tag:care | what to build, any dbt selection (table below)                              |
+| history_load  | false    | false: load the run's ds (the UTC day that just ended); dates must be empty |
+|               |          | true: history load (backfill) of ingest_start..ingest_end in one run        |
+| ingest_start  | none     | with history_load: first raw day (UTC) to load, inclusive                   |
+| ingest_end    | none     | with history_load: last raw day, inclusive; start = end reloads one day     |
+| lookback_days | 3        | recent business dates mart_care_sequence_check recomputes                   |
+|               |          | (with a history load, also from ingest_start on)                            |
+| max_gb_billed | 1        | BigQuery cost cap per query in GB (1-100); raise it for a long history load |
+
+ds: the 00:30 UTC run on Dec 15 has ds = Dec 14. dbt checks history_load, ingest_start and ingest_end
+together (macros/ingest_range.sql) before building anything; Airflow checks each param alone.
+
+select values. Models (all tagged care): clean/ clean_interactions, clean_dead_letter;
+mart/ mart_care_sequence_check, mart_customer_care_summary. Each model's tests run right after it.
+
+| select value                               | Builds                                         |
+| ------------------------------------------ | ---------------------------------------------- |
+| tag:care (default)                         | all 4                                          |
+| clean_interactions                         | only that model (same for any model name)      |
+| clean_interactions+                        | it and everything after it (both marts)        |
+| +mart_care_sequence_check                  | it and everything before it (both clean)       |
+| path:models/clean                          | the clean folder (2 models)                    |
+| path:models/mart                           | the mart folder (2 models)                     |
+| clean_dead_letter mart_care_sequence_check | space = OR: both models                        |
+| tag:care,path:models/mart                  | comma = AND: tagged care and in mart (2 marts) |
+| nope                                       | matches nothing: run succeeds, builds nothing  |
+
+Examples (Git Bash; PowerShell drops the --):
+  gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '<conf>'
   rebuild one table for one past day:
-    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions", "history_load": true, "ingest_start": "2026-12-14", "ingest_end": "2026-12-14"}'
+    {"select": "clean_interactions", "history_load": true, "ingest_start": "2026-12-14", "ingest_end": "2026-12-14"}
   history load of Dec 1-10, then the marts:
-    gcloud composer environments run cdp-composer --location=<region> dags trigger -- dbt_care_daily -c '{"select": "clean_interactions+", "history_load": true, "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}'
+    {"select": "clean_interactions+", "history_load": true, "ingest_start": "2026-12-01", "ingest_end": "2026-12-10", "max_gb_billed": 5}
 """
 
 import pendulum
